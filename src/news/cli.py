@@ -6,14 +6,29 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from unicodedata import category
 
 from news.sources import Observation, Passage, changed_passages
 
 
 @dataclass
-class Feed:
-    observed_at: datetime | None
-    articles: list[Observation] = field(default_factory=list)
+class Source:
+    retrievals: set[datetime] = field(default_factory=set)
+    article_count: int = 0
+    observations: list[Observation] = field(default_factory=list)
+
+    @property
+    def observed_at(self) -> datetime | None:
+        return next(iter(self.retrievals)) if len(self.retrievals) == 1 else None
+
+
+@dataclass
+class Capture:
+    time: str
+    sources: dict[str, Source]
+    available: int
+    feed_count: int
+    invalid: int
 
 
 def utc_time(value: str) -> datetime:
@@ -23,68 +38,84 @@ def utc_time(value: str) -> datetime:
     return time.astimezone(UTC)
 
 
-def read_capture(path: Path) -> tuple[str, dict[str, Feed]]:
+def read_capture(path: Path) -> Capture:
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
         version = manifest["version"]
         if type(version) is not int or version != 1:
             raise ValueError("unsupported manifest version")
         time = utc_time(manifest["captured_at"])
-        feeds = read_feeds(manifest["coverage"])
+        capture = read_coverage(manifest["coverage"], time)
         if not isinstance(manifest["articles"], list):
             raise ValueError("expected an article list")
         for index, item in enumerate(manifest["articles"]):
             locator = f"{manifest['id']}/articles/{index}"
-            add_article(feeds, item, locator)
-        return time.strftime("%d %B %Y, %H:%M UTC"), feeds
+            add_article(capture.sources, item, locator)
+        return capture
     except (ValueError, KeyError, TypeError, OverflowError) as error:
         raise ValueError(f"Invalid capture {path} ({error})") from error
 
 
-def read_feeds(coverage: dict) -> dict[str, Feed]:
-    feeds = {}
-    for entry in coverage["feeds"]:
-        name = entry["name"]
-        if not isinstance(name, str) or not name.strip() or not name.isprintable():
-            raise ValueError("invalid feed name")
-        if name in feeds or entry["status"] not in ("ok", "error"):
-            raise ValueError(f"invalid feed record for {name}")
-        observed = utc_time(entry["retrieved_at"]) if entry["status"] == "ok" else None
-        feeds[name] = Feed(observed)
+def read_coverage(coverage: dict, time: datetime) -> Capture:
+    feeds = coverage["feeds"]
     if not feeds or coverage.get("planned_feeds", len(feeds)) != len(feeds):
         raise ValueError("incomplete feed list")
-    return feeds
+    sources = {}
+    available = 0
+    for entry in feeds:
+        name = entry["name"]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("invalid feed name")
+        source = sources.setdefault(name, Source())
+        if entry["status"] == "ok":
+            source.retrievals.add(utc_time(entry["retrieved_at"]))
+            available += 1
+        elif entry["status"] != "error":
+            raise ValueError(f"invalid feed record for {name!r}")
+    invalid = coverage["invalid"] if "invalid" in coverage else sum(
+        feed.get("invalid", 0) for feed in feeds
+    )
+    if type(invalid) is not int or invalid < 0:
+        raise ValueError("invalid item count must be a nonnegative integer")
+    return Capture(time.strftime("%d %B %Y, %H:%M UTC"), sources, available, len(feeds), invalid)
 
 
-def add_article(feeds: dict[str, Feed], item: dict, locator: str) -> None:
+def add_article(sources: dict[str, Source], item: dict, locator: str) -> None:
     for key in ("source", "url", "title", "text"):
         if not isinstance(item[key], str) or not item[key].strip():
             raise ValueError(f"invalid {key} in {locator}")
-    feed = feeds[item["source"]]
-    if feed.observed_at is None:
+    source = sources[item["source"]]
+    if not source.retrievals:
         raise ValueError("article from an unavailable feed")
-    feed.articles.append(Observation(
+    source.article_count += 1
+    observed_at = source.observed_at
+    if observed_at is None:
+        return
+    source.observations.append(Observation(
         document_id=json.dumps([item["source"], item["url"]]),
         source_version=locator,
-        observed_at=feed.observed_at,
+        observed_at=observed_at,
         passages=(Passage("title", "title", item["title"]), Passage("text", "body", item["text"])),
     ))
 
 
-def count_changes(current: dict[str, Feed], previous: dict[str, Feed]) -> Counter[str]:
+def count_changes(current: dict[str, Source], previous: dict[str, Source]) -> Counter[str]:
     totals = Counter()
-    for source, feed in current.items():
-        if feed.observed_at is None:
-            continue
-        prior = previous.get(source)
-        if prior is None or prior.observed_at is None or prior.observed_at >= feed.observed_at:
-            totals["without a comparison"] += len(feed.articles)
+    for name, source in current.items():
+        prior = previous.get(name)
+        if (
+            prior is None
+            or prior.observed_at is None
+            or source.observed_at is None
+            or prior.observed_at >= source.observed_at
+        ):
+            totals["without a comparison"] += source.article_count
             continue
 
         history = defaultdict(list)
-        for old in prior.articles:
+        for old in prior.observations:
             history[old.document_id].append(old)
-        for article in feed.articles:
+        for article in source.observations:
             versions = history[article.document_id]
             # A feed can list several versions of a URL together. A match with any one counts.
             if not versions:
@@ -96,38 +127,48 @@ def count_changes(current: dict[str, Feed], previous: dict[str, Feed]) -> Counte
     return totals
 
 
+def display_name(name: str) -> str:
+    if all(char.isprintable() or category(char) == "Zs" for char in name):
+        return name
+    return repr(name)
+
+
 def inspect_captures(root: Path) -> None:
     capture_pattern = "[0-9]" * 8 + "-?*"
     paths = sorted(root.glob(f"{capture_pattern}/manifest.json"))
     if not paths:
         raise ValueError(f"No captures found in {root}. Use --captures to choose the archive.")
-    current_time, current = read_capture(paths[-1])
-    previous_time, previous = read_capture(paths[-2]) if len(paths) > 1 else (None, {})
+    current = read_capture(paths[-1])
+    previous = read_capture(paths[-2]) if len(paths) > 1 else None
 
-    print(f"News2.0 · {current_time}")
+    print(f"News2.0 · {current.time}")
     print("\nSources")
-    width = max(map(len, current))
-    for source, feed in current.items():
-        count = len(feed.articles)
+    rows = [(display_name(name), source) for name, source in current.sources.items()]
+    width = max(len(name) for name, _ in rows)
+    for name, source in rows:
+        count = source.article_count
         label = "1 article" if count == 1 else f"{count} articles"
-        print(f"  {source:<{width}}  {label if feed.observed_at else 'unavailable'}")
+        print(f"  {name:<{width}}  {label if source.retrievals else 'unavailable'}")
 
-    available = sum(feed.observed_at is not None for feed in current.values())
-    if not available:
+    if not current.available:
         print("\nNo feeds available for comparison.")
-    elif previous_time is None:
+    elif previous is None:
         print("\nNo previous capture for comparison.")
     else:
-        print(f"\nChanges since {previous_time}")
-        totals = count_changes(current, previous)
+        print(f"\nChanges since {previous.time}")
+        totals = count_changes(current.sources, previous.sources)
         for label in ("newly observed", "revised", "unchanged"):
             print(f"  {totals[label]} {label}")
         if totals["without a comparison"]:
             print(f"  {totals['without a comparison']} without a comparison")
 
     print("\nSource coverage")
-    noun = "feed" if len(current) == 1 else "feeds"
-    print(f"  {available}/{len(current)} {noun} available")
+    noun = "feed" if current.feed_count == 1 else "feeds"
+    print(f"  {current.available}/{current.feed_count} {noun} available")
+    for label, capture in (("Current", current), ("Previous", previous)):
+        if capture and capture.invalid:
+            noun = "item" if capture.invalid == 1 else "items"
+            print(f"  {label} capture has incomplete coverage ({capture.invalid} invalid {noun})")
 
 
 def main(argv: list[str] | None = None) -> None:

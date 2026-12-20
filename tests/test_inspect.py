@@ -12,7 +12,7 @@ def article(url, text, *, title="Bridge update"):
     }
 
 
-def capture(root, day, articles, *, feeds=None, retrieved_at=None):
+def capture(root, day, articles, *, feeds=None, retrieved_at=None, extra_feeds=(), invalid=0):
     folder = root / f"{day:08d}-example"
     folder.mkdir(parents=True)
     time = f"2026-12-{day}T08:00:00+00:00"
@@ -22,9 +22,12 @@ def capture(root, day, articles, *, feeds=None, retrieved_at=None):
         {"name": name, "status": status, "retrieved_at": observed if status == "ok" else None}
         for name, status in feeds.items()
     ]
+    records.extend(extra_feeds)
+    for index, record in enumerate(records):
+        record["url"] = f"https://example.org/feed/{index}"
     manifest = {
         "version": 1, "id": folder.name, "day": time[:10], "captured_at": time,
-        "coverage": {"feeds": records, "planned_feeds": len(feeds)},
+        "coverage": {"feeds": records, "planned_feeds": len(records), "invalid": invalid},
         "articles": articles,
     }
     path = folder / "manifest.json"
@@ -89,6 +92,66 @@ def test_repeated_simultaneous_versions_are_unchanged_in_any_order(tmp_path, cap
     main(["inspect", "--captures", str(tmp_path)])
 
     assert "0 newly observed\n  1 revised\n  2 unchanged" in capsys.readouterr().out
+
+
+def test_feeds_share_a_source_but_count_separately_for_availability(tmp_path, capsys):
+    item = article("https://example.org/1", "Repairs started.")
+    capture(tmp_path, 19, [item])
+    capture(tmp_path, 20, [item], extra_feeds=[
+        {"name": "Daily", "status": "ok", "retrieved_at": "2026-12-20T09:00:00+01:00"},
+        {"name": "Daily", "status": "error", "retrieved_at": None},
+    ])
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert output.count("Daily") == 1
+    assert "Daily  1 article" in output
+    assert "1 unchanged" in output
+    assert "2/3 feeds available" in output
+
+
+@pytest.mark.parametrize("ambiguous_day", [19, 20])
+def test_multiple_retrieval_times_prevent_comparison(tmp_path, capsys, ambiguous_day):
+    item = article("https://example.org/1", "Repairs started.")
+    for day in (19, 20):
+        later = f"2026-12-{day}T08:01:00+00:00"
+        second = {"name": "Daily", "status": "ok", "retrieved_at": later}
+        capture(tmp_path, day, [item], extra_feeds=[second] if day == ambiguous_day else [])
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "Daily  1 article" in output
+    assert "0 newly observed\n  0 revised\n  0 unchanged" in output
+    assert "1 without a comparison" in output
+
+
+def test_invalid_items_show_incomplete_coverage_for_each_capture(tmp_path, capsys):
+    capture(tmp_path, 19, [], invalid=1)
+    capture(tmp_path, 20, [], invalid=3)
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "1/1 feed available" in output
+    assert "Previous capture has incomplete coverage (1 invalid item)" in output
+    assert "Current capture has incomplete coverage (3 invalid items)" in output
+
+
+def test_source_names_keep_distinct_spaces_and_escape_controls(tmp_path, capsys):
+    name = "La\u00a0Presse"
+    feeds = {name: "ok", "La Presse": "ok", "Daily\nNews\u202e": "ok"}
+    item = dict(article("https://example.org/1", "Repairs started."), source=name)
+    capture(tmp_path, 19, [item], feeds=feeds)
+    capture(tmp_path, 20, [item, dict(item, source="La Presse")], feeds=feeds)
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert name in output and "La Presse" in output
+    assert r"Daily\nNews\u202e" in output
+    assert "1 newly observed\n  0 revised\n  1 unchanged" in output
 
 
 def test_failed_feeds_do_not_turn_recovered_articles_into_news(tmp_path, capsys):
