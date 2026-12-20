@@ -1,0 +1,173 @@
+import json
+
+import pytest
+
+from news.cli import main
+
+
+def article(url, text, *, title="Bridge update"):
+    return {
+        "id": url, "url": url, "source": "Daily", "title": title, "text": text,
+        "published_at": "2026-12-17T09:00:00+00:00",
+    }
+
+
+def capture(root, day, articles, *, feeds=None, retrieved_at=None):
+    folder = root / f"{day:08d}-example"
+    folder.mkdir(parents=True)
+    time = f"2026-12-{day}T08:00:00+00:00"
+    feeds = feeds or {"Daily": "ok"}
+    observed = retrieved_at or time
+    records = [
+        {"name": name, "status": status, "retrieved_at": observed if status == "ok" else None}
+        for name, status in feeds.items()
+    ]
+    manifest = {
+        "version": 1, "id": folder.name, "day": time[:10], "captured_at": time,
+        "coverage": {"feeds": records, "planned_feeds": len(feeds)},
+        "articles": articles,
+    }
+    path = folder / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    return path
+
+
+def test_inspect_compares_the_last_two_captures(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / ".news" / "dogfood" / "captures"
+    new = article("https://example.org/1", "Repairs started.")
+    same = article("https://example.org/2", "The road is closed.")
+    bridge = "https://example.org/3"
+    capture(root, 18, [new])
+    yesterday = [same, article(bridge, "Opening Friday."), dict(new, source="Radio")]
+    capture(root, 19, yesterday, feeds={"Daily": "ok", "Radio": "ok"})
+    capture(root, 20, [new, same, article(bridge, "Opening Monday.")])
+
+    main(["inspect"])
+
+    assert capsys.readouterr().out == """\
+News2.0 · 20 December 2026, 08:00 UTC
+
+Sources
+  Daily  3 articles
+
+Changes since 19 December 2026, 08:00 UTC
+  1 newly observed
+  1 revised
+  1 unchanged
+
+Source coverage
+  1/1 feed available
+"""
+
+
+def test_repeated_simultaneous_versions_are_unchanged_in_any_order(tmp_path, capsys):
+    url = "https://example.org/bridge"
+    first = article(url, "Opening Friday.")
+    second = article(url, "Opening Monday.")
+    capture(tmp_path, 19, [first, second])
+    capture(tmp_path, 20, [second, first, article(url, "Opening Friday.", title="New date")])
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    assert "0 newly observed\n  1 revised\n  2 unchanged" in capsys.readouterr().out
+
+
+def test_failed_feeds_do_not_turn_recovered_articles_into_news(tmp_path, capsys):
+    capture(tmp_path, 19, [], feeds={"Daily": "error", "Radio": "ok"})
+    item = article("https://example.org/1", "Repairs started.")
+    capture(tmp_path, 20, [item], feeds={"Daily": "ok", "Radio": "error"})
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "Daily  1 article\n" in output
+    assert "Radio  unavailable" in output
+    assert "0 newly observed" in output
+    assert "1 without a comparison" in output
+    assert "1/2 feeds available" in output
+
+
+def test_all_feeds_failed_does_not_report_zero_changes(tmp_path, capsys):
+    capture(tmp_path, 19, [article("https://example.org/1", "Repairs started.")])
+    capture(tmp_path, 20, [], feeds={"Daily": "error"})
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "0/1 feed available" in output
+    assert "No feeds available for comparison" in output
+    assert "newly observed" not in output
+
+
+def test_first_capture_shows_counts_without_claiming_changes(tmp_path, capsys):
+    capture(tmp_path, 19, [article("https://example.org/1", "Repairs started.")])
+    (tmp_path / "00000020-in-progress").mkdir()
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "Daily  1 article" in output
+    assert "No previous capture" in output
+    assert "newly observed" not in output
+
+
+def test_empty_archive_points_to_the_captures_option(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["inspect", "--captures", str(tmp_path)])
+
+    assert exc.value.code == 2
+    assert "--captures" in capsys.readouterr().err
+
+
+def test_equal_retrieval_times_give_no_evidence_of_a_revision(tmp_path, capsys):
+    item = article("https://example.org/1", "Repairs started.")
+    capture(tmp_path, 19, [item])
+    capture(tmp_path, 20, [item], retrieved_at="2026-12-19T09:00:00+01:00")
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "0 revised" in output
+    assert "1 without a comparison" in output
+
+
+def assert_invalid_capture(root, path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["inspect", "--captures", str(root)])
+
+    output = capsys.readouterr()
+    assert exc.value.code == 2
+    assert str(path) in output.err
+    assert not output.out
+
+
+@pytest.mark.parametrize("data", ["{", "{}", '{"version": 2}', '{"version": 1, "coverage": null}'])
+def test_bad_manifest_identifies_the_file_instead_of_skipping_it(tmp_path, capsys, data):
+    capture(tmp_path, 19, [])
+    path = capture(tmp_path, 20, [])
+    path.write_text(data)
+    assert_invalid_capture(tmp_path, path, capsys)
+
+
+@pytest.mark.parametrize("bad_time", ["2026-12-20T08:00:00", "not a timestamp"])
+def test_invalid_observation_time_cannot_fabricate_an_order(tmp_path, capsys, bad_time):
+    item = article("https://example.org/1", "Repairs started.")
+    capture(tmp_path, 19, [item])
+    path = capture(tmp_path, 20, [item], retrieved_at=bad_time)
+    assert_invalid_capture(tmp_path, path, capsys)
+
+
+def test_invalid_article_text_is_not_counted_as_a_revision(tmp_path, capsys):
+    item = article("https://example.org/1", "Repairs started.")
+    capture(tmp_path, 19, [item])
+    path = capture(tmp_path, 20, [dict(item, text=None)])
+    assert_invalid_capture(tmp_path, path, capsys)
+
+
+def test_incomplete_feed_list_cannot_report_full_coverage(tmp_path, capsys):
+    path = capture(tmp_path, 20, [])
+    manifest = json.loads(path.read_text())
+    manifest["coverage"]["planned_feeds"] = 2
+    path.write_text(json.dumps(manifest))
+    assert_invalid_capture(tmp_path, path, capsys)
