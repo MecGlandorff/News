@@ -33,8 +33,15 @@ by source and URL against the previous capture.
 - **Unchanged** means one version in the previous capture had both the
   same headline and the same RSS body.
 
-A failed feed is marked unavailable. If a source has no earlier successful
-observation in the previous capture, its entries are counted separately.
+Feeds count separately toward availability. A source is marked unavailable
+only if all its feeds fail. The command flags incomplete coverage for each
+capture that reports invalid items.
+
+If a source had no successful feed in the previous capture, its latest
+entries count as **without a comparison**. The same applies if its
+successful feeds have different retrieval times within either capture
+or if the retrieval time did not advance between captures.
+
 The command reads local files only and leaves the collector archive intact.
 
 ## Editorial proposals and reviews
