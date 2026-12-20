@@ -3,9 +3,54 @@
 News2.0 tracks how news stories develop over time. The goal is to trace each
 update to what a source reported at the time, even if the article later changes.
 
+## Inspecting saved news
+
+With Python 3.12 and uv, this command compares the two latest saved
+captures in `.news/dogfood/captures`.
+
+```sh
+uv run news inspect
+```
+
+If the collector runs elsewhere, point the command at its captures directory.
+
+```sh
+uv run news inspect --captures /path/to/captures
+```
+
+The command reads `manifest.json` in the collector's numbered directories.
+It skips folders that have no manifest yet. It shows times in UTC, article
+counts per source and how many feeds were available. With a single capture
+you get the counts without a comparison.
+
+The comparison counts entries in the latest capture. Each entry is matched
+by source and URL against the previous capture.
+
+- **Newly observed** means the URL was absent from that source in the
+  previous capture. The article may have appeared earlier.
+- **Revised** means the headline or RSS body changed. Even a spelling
+  correction counts. The command makes no judgment about news value.
+- **Unchanged** means one version in the previous capture had both the
+  same headline and the same RSS body.
+
+Feeds count separately toward availability. A source is marked unavailable
+only if all its feeds fail. The report shows any previous feed outages
+and flags incomplete coverage for each capture with invalid items.
+
+The report counts entries **without a comparison** separately for each
+reason. A source may have had no successful feed in the previous capture,
+its retrieval time may be ambiguous, or the time may not have advanced
+between captures.
+
+An empty feed or one with only invalid or future-dated items still counts
+as available. Its retrieval time does not affect articles from another
+feed. A feed that returned duplicates can still have observed the article.
+
+The command reads local files only and leaves the collector archive intact.
+
 ## Editorial proposals and reviews
 
-This first step defines two [JSON schemas](src/news/schemas.py).
+News2.0 defines two [JSON schemas](src/news/schemas.py).
 
 - `edit-v1` describes the changes an editor proposes and how the editor handled
   each source passage.
@@ -33,13 +78,13 @@ article. Simultaneous versions never hide each other's text. On the next
 observation, a passage counts as unchanged only if every version at the
 previous time had the same text in the same field.
 
-The function takes passages that have already been split from the article.
-Connecting it to saved feed captures is the next step.
+The inspection command treats the headline and RSS body as separate
+passages. It keeps both in memory for the comparison.
 
 ## Running the tests
 
-Use Python 3.12 and uv. On the first run, uv installs the dependencies pinned
-in `uv.lock`. The tests use fictional examples and make no model calls.
+On the first run, uv installs the dependencies pinned in `uv.lock`.
+The tests use fictional examples and make no model calls.
 
 ```sh
 uv run --locked pytest -q

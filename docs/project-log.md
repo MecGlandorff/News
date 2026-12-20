@@ -2,6 +2,12 @@
 
 ## 2026-12-20
 
+[`news inspect`](../README.md#inspecting-saved-news) connects the passage
+comparison to saved collector manifests. It shows when missing feed data
+prevents a comparison, so a returning source does not produce a misleading
+spike in new articles. The next step is to store observations in SQLite
+so we can inspect changes across more than two captures.
+
 The [passage comparison](../src/news/sources.py) preserves earlier evidence
 when a later edit changes only the headline. A local replay of 21 saved
 captures from December 5–11 counted how many of the 155 articles with
