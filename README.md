@@ -37,11 +37,14 @@ Feeds count separately toward availability. A source is marked unavailable
 only if all its feeds fail. The report shows any previous feed outages
 and flags incomplete coverage for each capture with invalid items.
 
-If a source had no successful feed in the previous capture, its latest
-entries count as **without a comparison**. The same applies if its
-retrieval time is ambiguous or did not advance between captures. A feed
-that returned zero items still counts as available, but it cannot be
-the source of an article from another feed.
+The report counts entries **without a comparison** separately for each
+reason. A source may have had no successful feed in the previous capture,
+its retrieval time may be ambiguous, or the time may not have advanced
+between captures.
+
+An empty feed or one with only invalid or future-dated items still counts
+as available. Its retrieval time does not affect articles from another
+feed. A feed that returned duplicates can still have observed the article.
 
 The command reads local files only and leaves the collector archive intact.
 

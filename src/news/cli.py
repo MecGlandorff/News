@@ -77,7 +77,9 @@ def read_coverage(coverage: dict, time: datetime) -> Capture:
         if entry["status"] == "ok":
             retrieved = utc_time(entry["retrieved_at"])
             source.retrievals.add(retrieved)
-            if entry.get("items") != 0:
+            if entry.get("items") != 0 and (
+                entry.get("accepted") != 0 or entry.get("duplicates") != 0
+            ):
                 source.article_times.add(retrieved)
             available += 1
         elif entry["status"] != "error":
@@ -113,13 +115,16 @@ def count_changes(current: dict[str, Source], previous: dict[str, Source]) -> Co
     totals = Counter()
     for name, source in current.items():
         prior = previous.get(name)
-        if (
-            prior is None
-            or prior.observed_at is None
-            or source.observed_at is None
-            or prior.observed_at >= source.observed_at
-        ):
-            totals["without a comparison"] += source.article_count
+        if prior is None or not prior.retrievals:
+            totals["no previous observation"] += source.article_count
+            continue
+        previous_time = prior.observed_at
+        current_time = source.observed_at
+        if previous_time is None or current_time is None:
+            totals["ambiguous retrieval time"] += source.article_count
+            continue
+        if previous_time >= current_time:
+            totals["retrieval time did not advance"] += source.article_count
             continue
 
         history = defaultdict(list)
@@ -169,8 +174,11 @@ def inspect_captures(root: Path) -> None:
         totals = count_changes(current.sources, previous.sources)
         for label in ("newly observed", "revised", "unchanged"):
             print(f"  {totals[label]} {label}")
-        if totals["without a comparison"]:
-            print(f"  {totals['without a comparison']} without a comparison")
+        for reason in (
+            "no previous observation", "ambiguous retrieval time", "retrieval time did not advance",
+        ):
+            if totals[reason]:
+                print(f"  {totals[reason]} without a comparison ({reason})")
 
     print("\nSource coverage")
     print(f"  {current.availability()}")

@@ -124,14 +124,39 @@ def test_multiple_retrieval_times_prevent_comparison(tmp_path, capsys, ambiguous
     output = capsys.readouterr().out
     assert "Daily  1 article" in output
     assert "0 newly observed\n  0 revised\n  0 unchanged" in output
-    assert "1 without a comparison" in output
+    assert "1 without a comparison (ambiguous retrieval time)" in output
 
 
-def test_empty_feed_counts_for_availability_only(tmp_path, capsys):
+def test_missing_and_ambiguous_observations_are_counted_separately(tmp_path, capsys):
     item = article("https://example.org/1", "Repairs started.")
     capture(tmp_path, 19, [item])
-    empty = {"name": "Daily", "status": "ok", "retrieved_at": "2026-12-20T08:01:00Z", "items": 0}
-    capture(tmp_path, 20, [item], extra_feeds=[empty])
+    duplicate = {
+        "name": "Daily", "status": "ok", "retrieved_at": "2026-12-20T08:01:00Z",
+        "items": 1, "accepted": 0, "duplicates": 1,
+    }
+    capture(
+        tmp_path, 20, [item, dict(item, source="Radio")],
+        feeds={"Daily": "ok", "Radio": "ok"}, extra_feeds=[duplicate],
+    )
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "0 newly observed\n  0 revised\n  0 unchanged" in output
+    assert "1 without a comparison (no previous observation)" in output
+    assert "1 without a comparison (ambiguous retrieval time)" in output
+
+
+@pytest.mark.parametrize("counts", [
+    {"items": 0},
+    {"items": 1, "accepted": 0, "duplicates": 0, "invalid": 1},
+    {"items": 1, "accepted": 0, "duplicates": 0, "future": 1},
+])
+def test_feed_without_eligible_items_still_counts_as_available(tmp_path, capsys, counts):
+    item = article("https://example.org/1", "Repairs started.")
+    capture(tmp_path, 19, [item])
+    other = {"name": "Daily", "status": "ok", "retrieved_at": "2026-12-20T08:01:00Z", **counts}
+    capture(tmp_path, 20, [item], extra_feeds=[other], invalid=counts.get("invalid", 0))
 
     main(["inspect", "--captures", str(tmp_path)])
 
@@ -178,7 +203,7 @@ def test_failed_feeds_do_not_turn_recovered_articles_into_news(tmp_path, capsys)
     assert "Daily  1 article\n" in output
     assert "Radio  unavailable" in output
     assert "0 newly observed" in output
-    assert "1 without a comparison" in output
+    assert "1 without a comparison (no previous observation)" in output
     assert "1/2 feeds available" in output
 
 
@@ -234,7 +259,7 @@ def test_equal_retrieval_times_give_no_evidence_of_a_revision(tmp_path, capsys):
 
     output = capsys.readouterr().out
     assert "0 revised" in output
-    assert "1 without a comparison" in output
+    assert "1 without a comparison (retrieval time did not advance)" in output
 
 
 def assert_invalid_capture(root, path, capsys):
