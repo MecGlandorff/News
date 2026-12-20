@@ -14,12 +14,15 @@ from news.sources import Observation, Passage, changed_passages
 @dataclass
 class Source:
     retrievals: set[datetime] = field(default_factory=set)
+    article_times: set[datetime] = field(default_factory=set)
     article_count: int = 0
     observations: list[Observation] = field(default_factory=list)
 
     @property
     def observed_at(self) -> datetime | None:
-        return next(iter(self.retrievals)) if len(self.retrievals) == 1 else None
+        # An empty feed can establish a baseline, but cannot have supplied an article.
+        times = self.article_times or self.retrievals
+        return next(iter(times)) if len(times) == 1 else None
 
 
 @dataclass
@@ -29,6 +32,10 @@ class Capture:
     available: int
     feed_count: int
     invalid: int
+
+    def availability(self) -> str:
+        noun = "feed" if self.feed_count == 1 else "feeds"
+        return f"{self.available}/{self.feed_count} {noun} available"
 
 
 def utc_time(value: str) -> datetime:
@@ -68,7 +75,10 @@ def read_coverage(coverage: dict, time: datetime) -> Capture:
             raise ValueError("invalid feed name")
         source = sources.setdefault(name, Source())
         if entry["status"] == "ok":
-            source.retrievals.add(utc_time(entry["retrieved_at"]))
+            retrieved = utc_time(entry["retrieved_at"])
+            source.retrievals.add(retrieved)
+            if entry.get("items") != 0:
+                source.article_times.add(retrieved)
             available += 1
         elif entry["status"] != "error":
             raise ValueError(f"invalid feed record for {name!r}")
@@ -163,8 +173,9 @@ def inspect_captures(root: Path) -> None:
             print(f"  {totals['without a comparison']} without a comparison")
 
     print("\nSource coverage")
-    noun = "feed" if current.feed_count == 1 else "feeds"
-    print(f"  {current.available}/{current.feed_count} {noun} available")
+    print(f"  {current.availability()}")
+    if previous and previous.available < previous.feed_count:
+        print(f"  Previous capture had {previous.availability()}")
     for label, capture in (("Current", current), ("Previous", previous)):
         if capture and capture.invalid:
             noun = "item" if capture.invalid == 1 else "items"

@@ -34,13 +34,14 @@ by source and URL against the previous capture.
   same headline and the same RSS body.
 
 Feeds count separately toward availability. A source is marked unavailable
-only if all its feeds fail. The command flags incomplete coverage for each
-capture that reports invalid items.
+only if all its feeds fail. The report shows any previous feed outages
+and flags incomplete coverage for each capture with invalid items.
 
 If a source had no successful feed in the previous capture, its latest
 entries count as **without a comparison**. The same applies if its
-successful feeds have different retrieval times within either capture
-or if the retrieval time did not advance between captures.
+retrieval time is ambiguous or did not advance between captures. A feed
+that returned zero items still counts as available, but it cannot be
+the source of an article from another feed.
 
 The command reads local files only and leaves the collector archive intact.
 

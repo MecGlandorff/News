@@ -127,6 +127,19 @@ def test_multiple_retrieval_times_prevent_comparison(tmp_path, capsys, ambiguous
     assert "1 without a comparison" in output
 
 
+def test_empty_feed_counts_for_availability_only(tmp_path, capsys):
+    item = article("https://example.org/1", "Repairs started.")
+    capture(tmp_path, 19, [item])
+    empty = {"name": "Daily", "status": "ok", "retrieved_at": "2026-12-20T08:01:00Z", "items": 0}
+    capture(tmp_path, 20, [item], extra_feeds=[empty])
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "1 unchanged" in output
+    assert "2/2 feeds available" in output
+
+
 def test_invalid_items_show_incomplete_coverage_for_each_capture(tmp_path, capsys):
     capture(tmp_path, 19, [], invalid=1)
     capture(tmp_path, 20, [], invalid=3)
@@ -167,6 +180,17 @@ def test_failed_feeds_do_not_turn_recovered_articles_into_news(tmp_path, capsys)
     assert "0 newly observed" in output
     assert "1 without a comparison" in output
     assert "1/2 feeds available" in output
+
+
+def test_previous_feed_failure_is_visible_even_when_current_feed_is_empty(tmp_path, capsys):
+    capture(tmp_path, 19, [], feeds={"Daily": "error"})
+    capture(tmp_path, 20, [])
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert "1/1 feed available" in output
+    assert "Previous capture had 0/1 feed available" in output
 
 
 def test_all_feeds_failed_does_not_report_zero_changes(tmp_path, capsys):
