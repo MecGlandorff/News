@@ -61,6 +61,24 @@ Source coverage
 """
 
 
+@pytest.mark.parametrize("name", [
+    "backup", "0000021-example", "000000210-example", "0000002\u0661-example",
+    "00000021example", "00000021-",
+])
+def test_inspect_ignores_manifests_outside_numbered_captures(tmp_path, capsys, name):
+    previous = capture(tmp_path, 19, [])
+    capture(tmp_path, 20, [])
+    backup = tmp_path / name
+    backup.mkdir()
+    (backup / "manifest.json").write_bytes(previous.read_bytes())
+
+    main(["inspect", "--captures", str(tmp_path)])
+
+    output = capsys.readouterr().out
+    assert output.startswith("News2.0 · 20 December 2026")
+    assert "Changes since 19 December 2026" in output
+
+
 def test_repeated_simultaneous_versions_are_unchanged_in_any_order(tmp_path, capsys):
     url = "https://example.org/bridge"
     first = article(url, "Opening Friday.")
@@ -147,6 +165,15 @@ def test_bad_manifest_identifies_the_file_instead_of_skipping_it(tmp_path, capsy
     capture(tmp_path, 19, [])
     path = capture(tmp_path, 20, [])
     path.write_text(data)
+    assert_invalid_capture(tmp_path, path, capsys)
+
+
+@pytest.mark.parametrize("version", [True, 1.0, 2])
+def test_manifest_version_must_be_integer_one(tmp_path, capsys, version):
+    path = capture(tmp_path, 20, [])
+    manifest = json.loads(path.read_text())
+    manifest["version"] = version
+    path.write_text(json.dumps(manifest))
     assert_invalid_capture(tmp_path, path, capsys)
 
 

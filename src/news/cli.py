@@ -26,7 +26,8 @@ def utc_time(value: str) -> datetime:
 def read_capture(path: Path) -> tuple[str, dict[str, Feed]]:
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
-        if manifest["version"] != 1:
+        version = manifest["version"]
+        if type(version) is not int or version != 1:
             raise ValueError("unsupported manifest version")
         time = utc_time(manifest["captured_at"])
         feeds = read_feeds(manifest["coverage"])
@@ -96,7 +97,8 @@ def count_changes(current: dict[str, Feed], previous: dict[str, Feed]) -> Counte
 
 
 def inspect_captures(root: Path) -> None:
-    paths = sorted(root.glob("*/manifest.json"))
+    capture_pattern = "[0-9]" * 8 + "-?*"
+    paths = sorted(root.glob(f"{capture_pattern}/manifest.json"))
     if not paths:
         raise ValueError(f"No captures found in {root}. Use --captures to choose the archive.")
     current_time, current = read_capture(paths[-1])
