@@ -1,5 +1,14 @@
 # Project log
 
+## 2026-12-23
+
+[`news import`](../README.md#importing-saved-news) stores each observation
+in SQLite so we can trace an article back through the archive even when
+a source restores an earlier headline. The [import tests](../tests/test_import.py)
+cover repeated imports, interrupted writes and gaps in feed coverage.
+The next step is to show the history of one article with a link back to
+each saved observation.
+
 ## 2026-12-20
 
 [`news inspect`](../README.md#inspecting-saved-news) connects the passage
