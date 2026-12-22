@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 
@@ -19,6 +19,13 @@ class Observation:
     source_version: str
     observed_at: datetime
     passages: tuple[Passage, ...]
+
+
+def utc_time(value: str) -> datetime:
+    time = datetime.fromisoformat(value)
+    if time.tzinfo is None:
+        raise ValueError("missing timezone in capture timestamp")
+    return time.astimezone(UTC)
 
 
 def changed_passages(current: Observation, history: Iterable[Observation]) -> tuple[Passage, ...]:
