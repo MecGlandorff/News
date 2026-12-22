@@ -4,7 +4,10 @@ import hashlib
 import json
 import sqlite3
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
+from pathlib import Path
 
 from news.sources import utc_time
 
@@ -12,52 +15,64 @@ from news.sources import utc_time
 APPLICATION_ID = 0x4E455732  # NEW2
 
 
+def check_ownership(db: sqlite3.Connection) -> int:
+    application = db.execute("PRAGMA application_id").fetchone()[0]
+    if application == APPLICATION_ID:
+        return application
+    if application or db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+        raise ValueError("Choose an empty database or an existing News2.0 database")
+    return application
+
+
+@contextmanager
+def open_database(path: Path) -> Iterator[sqlite3.Connection]:
+    if path.exists():
+        uri = f"{path.as_uri()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as existing:
+            check_ownership(existing)
+    with closing(sqlite3.connect(path)) as db:
+        initialize(db)
+        yield db
+
+
 def initialize(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys = ON")
-    application, has_tables = db.execute("""
-        SELECT application_id, EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_application_id
-    """).fetchone()
-    if application == APPLICATION_ID:
-        return
-    if application or has_tables:
-        raise ValueError("Choose an empty database or an existing News2.0 database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if check_ownership(db) == APPLICATION_ID:
+            return
 
-    db.executescript(f"""
-        BEGIN;
-        PRAGMA application_id = {APPLICATION_ID};
-
-        CREATE TABLE IF NOT EXISTS sources (
+        db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+        db.execute("""CREATE TABLE IF NOT EXISTS sources (
             name TEXT PRIMARY KEY NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS captures (
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS captures (
             id TEXT PRIMARY KEY NOT NULL,
             captured_at TEXT NOT NULL,
             coverage_json TEXT NOT NULL,
             manifest_sha256 TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS articles (
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS articles (
             id INTEGER PRIMARY KEY,
             source TEXT NOT NULL REFERENCES sources(name),
             url TEXT NOT NULL,
             UNIQUE (source, url)
-        );
-        CREATE TABLE IF NOT EXISTS article_versions (
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS article_versions (
             id INTEGER PRIMARY KEY,
             article_id INTEGER NOT NULL REFERENCES articles(id),
             title TEXT NOT NULL,
             body TEXT NOT NULL,
             UNIQUE (article_id, title, body)
-        );
-        CREATE TABLE IF NOT EXISTS observations (
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS observations (
             capture_id TEXT NOT NULL REFERENCES captures(id),
             article_index INTEGER NOT NULL,
             version_id INTEGER NOT NULL REFERENCES article_versions(id),
             published_at TEXT NOT NULL,
             observed_at TEXT,
             PRIMARY KEY (capture_id, article_index)
-        );
-        COMMIT;
-    """)
+        )""")
 
 
 def save_version(db: sqlite3.Connection, item: dict, added: Counter[str]) -> int:

@@ -4,7 +4,6 @@ import argparse
 import json
 import sqlite3
 from collections import Counter, defaultdict
-from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +11,9 @@ from unicodedata import category
 
 from news import store
 from news.sources import Observation, Passage, changed_passages, utc_time
+
+
+CAPTURE_PATTERN = "[0-9]" * 8 + "-?*"
 
 
 @dataclass
@@ -149,8 +151,7 @@ def display_name(name: str) -> str:
 
 
 def capture_paths(root: Path) -> list[Path]:
-    capture_pattern = "[0-9]" * 8 + "-?*"
-    paths = sorted(root.glob(f"{capture_pattern}/manifest.json"))
+    paths = sorted(root.glob(f"{CAPTURE_PATTERN}/manifest.json"))
     if not paths:
         raise ValueError(f"No captures found in {root}. Use --captures to choose the archive.")
     return paths
@@ -195,11 +196,23 @@ def inspect_captures(root: Path) -> None:
             print(f"  {label} capture has incomplete coverage ({capture.invalid} invalid {noun})")
 
 
+def database_path(root: Path, database: Path) -> Path:
+    archive = root.resolve()
+    target = database.resolve()
+    parents = (*database.absolute().parents, *target.parents)
+    if any(p.match(CAPTURE_PATTERN) and p.parent.resolve() == archive for p in parents) or any(
+        target.is_relative_to(folder.resolve())
+        for folder in archive.glob(CAPTURE_PATTERN) if folder.is_symlink()
+    ):
+        raise ValueError("Choose a database outside the numbered captures")
+    return target
+
+
 def import_captures(root: Path, database: Path) -> None:
     paths = capture_paths(root)
+    database = database_path(root, database)
     database.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(database)) as db:
-        store.initialize(db)
+    with store.open_database(database) as db:
         added = Counter()
         for path in paths:
             capture = read_capture(path)

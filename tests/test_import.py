@@ -4,6 +4,7 @@ from contextlib import closing
 
 import pytest
 
+from news import store
 from news.cli import main
 
 from capture_examples import article, capture
@@ -108,6 +109,45 @@ Observations            3
 """
 
 
+@pytest.mark.parametrize("destination", ["feed", "file link", "directory link"])
+def test_import_protects_numbered_captures(tmp_path, capsys, destination):
+    root = tmp_path / "captures"
+    folder = capture(root, 20, []).parent
+    feed = folder / "raw.xml"
+    feed.touch()
+    link = tmp_path / "link"
+    link.symlink_to(feed)
+    directory = tmp_path / "directory"
+    directory.symlink_to(folder, target_is_directory=True)
+    db_path = {
+        "feed": feed,
+        "file link": link,
+        "directory link": directory / "new" / "stories.db",
+    }[destination]
+
+    with pytest.raises(SystemExit) as exc:
+        main(["import", "--captures", str(root), "--db", str(db_path)])
+
+    assert exc.value.code == 2
+    assert "numbered captures" in capsys.readouterr().err
+    assert feed.read_bytes() == b""
+    assert not (folder / "new").exists()
+
+
+def test_import_protects_a_linked_capture_before_it_has_a_manifest(tmp_path):
+    root = tmp_path / "captures"
+    capture(root, 20, [])
+    folder = tmp_path / "unfinished"
+    folder.mkdir()
+    (root / "00000021-example").symlink_to(folder, target_is_directory=True)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["import", "--captures", str(root), "--db", str(folder / "stories.db")])
+
+    assert exc.value.code == 2
+    assert not list(folder.iterdir())
+
+
 def test_import_leaves_an_unrelated_database_untouched(tmp_path, capsys):
     db_path = tmp_path / "stories.db"
     with closing(sqlite3.connect(db_path)) as db:
@@ -121,6 +161,56 @@ def test_import_leaves_an_unrelated_database_untouched(tmp_path, capsys):
     assert exc.value.code == 2
     assert "News2.0" in capsys.readouterr().err
     assert db_path.read_bytes() == original
+
+
+def test_import_leaves_an_unrelated_hot_journal_for_its_owner(tmp_path, capsys):
+    capture(tmp_path, 20, [])
+    source = tmp_path / "writer.db"
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("PRAGMA cache_size = 2")
+        db.execute("CREATE TABLE stories (body BLOB)")
+        db.execute("INSERT INTO stories VALUES (zeroblob(262144))")
+        interrupted = source.read_bytes()
+        rollback = (tmp_path / "writer.db-journal").read_bytes()
+
+    db_path = tmp_path / "stories #1?.db"
+    journal = tmp_path / "stories #1?.db-journal"
+    db_path.write_bytes(interrupted)
+    journal.write_bytes(rollback)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["import", "--captures", str(tmp_path), "--db", str(db_path)])
+
+    assert exc.value.code == 2
+    assert "News2.0" in capsys.readouterr().err
+    assert db_path.read_bytes() == interrupted
+    assert journal.read_bytes() == rollback
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM stories").fetchone() == (0,)
+    assert not journal.exists()
+
+
+def test_initialization_excludes_competing_writers_through_schema_creation(tmp_path):
+    path = tmp_path / "stories.db"
+    attempts = []
+    with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(path, timeout=0)) as rival:
+        def compete(action, name, *_):
+            if action == sqlite3.SQLITE_CREATE_TABLE or (
+                action == sqlite3.SQLITE_PRAGMA and name == "application_id"
+            ):
+                try:
+                    rival.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as error:
+                    attempts.append(error.sqlite_errorcode)
+                else:
+                    attempts.append(sqlite3.SQLITE_OK)
+                    rival.rollback()
+            return sqlite3.SQLITE_OK
+
+        db.set_authorizer(compete)
+        store.initialize(db)
+        assert attempts and set(attempts) == {sqlite3.SQLITE_BUSY}
+        assert rival.execute("PRAGMA application_id").fetchone() == (store.APPLICATION_ID,)
 
 
 @pytest.mark.parametrize("problem", ["empty ID", "missing ID", "missing timezone"])
