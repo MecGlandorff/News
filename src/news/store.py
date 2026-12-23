@@ -16,6 +16,7 @@ from news.sources import utc_time
 
 
 APPLICATION_ID = 0x4E455732  # NEW2
+SQLITE_HEADER = b"SQLite format 3\0"
 UNOWNED_DATABASE = "Choose an empty database or an existing News2.0 database"
 _import_lock = Lock()
 
@@ -33,6 +34,14 @@ def database_files(path: Path) -> tuple[Path, ...]:
     return tuple(path.with_name(path.name + suffix) for suffix in ("", "-journal", "-wal", "-shm"))
 
 
+def read_header(path: Path) -> bytes:
+    try:
+        with path.open("rb") as file:
+            return file.read(72)
+    except FileNotFoundError:
+        return b""
+
+
 def check_destination(path: Path) -> None:
     files = database_files(path)
     _, journal, wal, _ = files
@@ -45,13 +54,11 @@ def check_destination(path: Path) -> None:
                 continue
             if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
                 raise ValueError(f"Cannot import through a linked SQLite file ({location})")
+            if location != path and read_header(location).startswith(SQLITE_HEADER):
+                raise ValueError(f"SQLite sidecar {location} contains a database")
 
-        try:
-            with path.open("rb") as file:
-                header = file.read(72)
-        except FileNotFoundError:
-            header = b""
-        if header.startswith(b"SQLite format 3\0") and int.from_bytes(header[68:72]) == APPLICATION_ID:
+        header = read_header(path)
+        if header.startswith(SQLITE_HEADER) and int.from_bytes(header[68:72]) == APPLICATION_ID:
             return
         if not journal.exists() and not wal.exists():
             break
@@ -112,6 +119,10 @@ def initialize(db: sqlite3.Connection) -> None:
             observed_at TEXT,
             PRIMARY KEY (capture_id, article_index)
         )""")
+
+    busy, pages, copied = db.execute("PRAGMA main.wal_checkpoint(FULL)").fetchone()
+    if busy or copied != pages:
+        raise sqlite3.OperationalError("Could not checkpoint the News2.0 database")
 
 
 def save_version(db: sqlite3.Connection, item: dict, added: Counter[str]) -> int:

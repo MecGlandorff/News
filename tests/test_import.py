@@ -238,6 +238,26 @@ def test_import_protects_captures_aliased_by_sqlite_sidecars(tmp_path, suffix, l
     assert feed.read_bytes() == b""
 
 
+@pytest.mark.parametrize("suffix", ["journal", "wal", "shm"])
+def test_import_preserves_an_unrelated_database_at_a_sidecar_path(tmp_path, suffix):
+    capture(tmp_path, 20, [])
+    path = tmp_path / "stories.db"
+    sidecar = tmp_path / f"stories.db-{suffix}"
+    with closing(sqlite3.connect(path)) as db:
+        store.initialize(db)
+    with closing(sqlite3.connect(sidecar)) as other:
+        other.execute("CREATE TABLE notes (body TEXT)")
+    original = path.read_bytes()
+    notes = sidecar.read_bytes()
+
+    with pytest.raises(SystemExit) as exc:
+        main(["import", "--captures", str(tmp_path), "--db", str(path)])
+
+    assert exc.value.code == 2
+    assert path.read_bytes() == original
+    assert sidecar.read_bytes() == notes
+
+
 def test_import_leaves_an_unrelated_database_untouched(tmp_path, capsys):
     db_path = tmp_path / "stories.db"
     with closing(sqlite3.connect(db_path)) as db:
@@ -311,6 +331,40 @@ def test_import_recovers_a_news_database_missing_its_last_page(tmp_path):
             ("00000019-example",), ("00000020-example",),
         ]
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_import_resumes_after_the_first_capture_commits_to_the_wal(tmp_path, capsys):
+    path = tmp_path / "stories.db"
+    wal = tmp_path / "stories.db-wal"
+    first = capture(tmp_path, 19, [])
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode = WAL")
+    with store.open_database(path) as db:
+        store.save_capture(db, json.loads(first.read_text()), {"Daily": None})
+        image = path.read_bytes()
+        pending = wal.read_bytes()
+    path.write_bytes(image)
+    wal.write_bytes(pending)
+    capture(tmp_path, 20, [])
+
+    main(["import", "--captures", str(tmp_path), "--db", str(path)])
+
+    assert capsys.readouterr().out.startswith("Captures imported       1\n")
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT id FROM captures ORDER BY id").fetchall() == [
+            ("00000019-example",), ("00000020-example",),
+        ]
+
+
+def test_initialization_stops_when_a_reader_blocks_the_first_checkpoint(tmp_path):
+    path = tmp_path / "stories.db"
+    with closing(sqlite3.connect(path, timeout=0)) as writer, closing(sqlite3.connect(path)) as reader:
+        writer.execute("PRAGMA journal_mode = WAL")
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM sqlite_schema").fetchall()
+
+        with pytest.raises(sqlite3.OperationalError, match="checkpoint"):
+            store.initialize(writer)
 
 
 @pytest.mark.parametrize("suffix, hard_link", [("journal", False), ("wal", False), ("wal", True)])
