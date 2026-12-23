@@ -1,6 +1,8 @@
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Barrier
 
 import pytest
 
@@ -148,6 +150,45 @@ def test_import_protects_a_linked_capture_before_it_has_a_manifest(tmp_path):
     assert not list(folder.iterdir())
 
 
+@pytest.mark.parametrize("destination", ["feed", "new directory", "hard link"])
+def test_import_protects_files_reached_through_nested_capture_links(tmp_path, destination):
+    root = tmp_path / "captures"
+    folder = capture(root, 20, []).parent
+    raw = folder / "raw"
+    raw.mkdir()
+    feeds = tmp_path / "feeds"
+    feeds.mkdir()
+    (raw / "feeds").symlink_to(feeds, target_is_directory=True)
+    feed = feeds / "feed-001.xml"
+    feed.touch()
+    alias = tmp_path / "stories.db"
+    alias.hardlink_to(feed)
+    db_path = {
+        "feed": feed,
+        "new directory": feeds / "new" / "stories.db",
+        "hard link": alias,
+    }[destination]
+
+    with pytest.raises(SystemExit) as exc:
+        main(["import", "--captures", str(root), "--db", str(db_path)])
+
+    assert exc.value.code == 2
+    assert feed.read_bytes() == b""
+    assert not (feeds / "new").exists()
+
+
+def test_capture_link_cycle_allows_a_separate_database(tmp_path):
+    root = tmp_path / "captures"
+    folder = capture(root, 20, []).parent
+    (folder / "loop").symlink_to(folder, target_is_directory=True)
+    path = tmp_path / "stories.db"
+
+    main(["import", "--captures", str(root), "--db", str(path)])
+
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM captures").fetchone() == (1,)
+
+
 def test_import_leaves_an_unrelated_database_untouched(tmp_path, capsys):
     db_path = tmp_path / "stories.db"
     with closing(sqlite3.connect(db_path)) as db:
@@ -188,6 +229,89 @@ def test_import_leaves_an_unrelated_hot_journal_for_its_owner(tmp_path, capsys):
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute("SELECT COUNT(*) FROM stories").fetchone() == (0,)
     assert not journal.exists()
+
+
+def journal_during_schema_change(db, journal):
+    db.execute("CREATE TABLE drafts (body BLOB)")
+    db.execute("INSERT INTO drafts VALUES (zeroblob(262144))")
+    return journal.read_bytes()
+
+
+def test_import_recovers_a_news_database_missing_its_last_page(tmp_path):
+    path = tmp_path / "stories.db"
+    journal = tmp_path / "stories.db-journal"
+    capture(tmp_path, 19, [])
+    args = ["import", "--captures", str(tmp_path), "--db", str(path)]
+    main(args)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA cache_size = 2")
+        db.execute("BEGIN")
+        rollback = journal_during_schema_change(db, journal)
+    image = bytearray(path.read_bytes())
+    pages = int.from_bytes(image[28:32])
+    image[28:32] = (pages + 1).to_bytes(4)
+    path.write_bytes(image)
+    journal.write_bytes(rollback)
+    capture(tmp_path, 20, [])
+
+    main(args)
+
+    assert not journal.exists()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT id FROM captures ORDER BY id").fetchall() == [
+            ("00000019-example",), ("00000020-example",),
+        ]
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+@pytest.mark.parametrize("suffix", ["journal", "wal"])
+def test_import_leaves_an_apparently_empty_foreign_database_untouched(tmp_path, suffix):
+    capture(tmp_path, 20, [])
+    path = tmp_path / "stories.db"
+    sidecar = tmp_path / f"stories.db-{suffix}"
+    with closing(sqlite3.connect(path)) as db:
+        if suffix == "wal":
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("CREATE TABLE stories (id INTEGER)")
+            pending = sidecar.read_bytes()
+        else:
+            db.execute("PRAGMA cache_size = 2")
+            db.execute("CREATE TABLE stories (id INTEGER)")
+            db.execute("BEGIN")
+            db.execute("DROP TABLE stories")
+            pending = journal_during_schema_change(db, sidecar)
+            db.rollback()
+            db.execute("DROP TABLE stories")
+        image = path.read_bytes()
+    path.write_bytes(image)
+    sidecar.write_bytes(pending)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["import", "--captures", str(tmp_path), "--db", str(path)])
+
+    assert exc.value.code == 2
+    assert path.read_bytes() == image
+    assert sidecar.read_bytes() == pending
+    assert not (tmp_path / "stories.db-shm").exists()
+
+
+def test_concurrent_first_imports_share_an_empty_destination(tmp_path):
+    path = tmp_path / "stories.db"
+    path.touch()
+    capture(tmp_path, 20, [article("https://example.org/1", "Repairs started.")])
+    start = Barrier(2)
+
+    def run_import():
+        start.wait()
+        main(["import", "--captures", str(tmp_path), "--db", str(path)])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        imports = [pool.submit(run_import) for _ in range(2)]
+        for result in imports:
+            result.result()
+
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM observations").fetchone() == (1,)
 
 
 def test_initialization_excludes_competing_writers_through_schema_creation(tmp_path):

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -13,6 +14,7 @@ from news.sources import utc_time
 
 
 APPLICATION_ID = 0x4E455732  # NEW2
+UNOWNED_DATABASE = "Choose an empty database or an existing News2.0 database"
 
 
 def check_ownership(db: sqlite3.Connection) -> int:
@@ -20,16 +22,37 @@ def check_ownership(db: sqlite3.Connection) -> int:
     if application == APPLICATION_ID:
         return application
     if application or db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-        raise ValueError("Choose an empty database or an existing News2.0 database")
+        raise ValueError(UNOWNED_DATABASE)
     return application
+
+
+def check_destination(path: Path) -> None:
+    journal = path.with_name(path.name + "-journal")
+    wal = path.with_name(path.name + "-wal")
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            with path.open("rb") as file:
+                header = file.read(72)
+        except FileNotFoundError:
+            header = b""
+        if header.startswith(b"SQLite format 3\0") and int.from_bytes(header[68:72]) == APPLICATION_ID:
+            return
+        if not journal.exists() and not wal.exists():
+            break
+        if time.monotonic() >= deadline:
+            raise ValueError(UNOWNED_DATABASE)
+        time.sleep(0.01)
+
+    if header:
+        uri = f"{path.as_uri()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as existing:
+            check_ownership(existing)
 
 
 @contextmanager
 def open_database(path: Path) -> Iterator[sqlite3.Connection]:
-    if path.exists():
-        uri = f"{path.as_uri()}?mode=ro&immutable=1"
-        with closing(sqlite3.connect(uri, uri=True)) as existing:
-            check_ownership(existing)
+    check_destination(path)
     with closing(sqlite3.connect(path)) as db:
         initialize(db)
         yield db

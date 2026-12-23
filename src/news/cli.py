@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -196,14 +197,37 @@ def inspect_captures(root: Path) -> None:
             print(f"  {label} capture has incomplete coverage ({capture.invalid} invalid {noun})")
 
 
+def aliases_capture(archive: Path, target: Path) -> bool:
+    identity = target.stat() if target.exists() else None
+    linked = identity is not None and identity.st_nlink > 1
+    pending = list(archive.glob(CAPTURE_PATTERN))
+    visited = set()
+    while pending:
+        folder = pending.pop()
+        if folder.is_symlink() and target.is_relative_to(os.path.realpath(folder)):
+            return True
+        if not folder.is_dir():
+            continue
+        info = folder.stat()
+        key = (info.st_dev, info.st_ino)
+        if key in visited:
+            continue
+        visited.add(key)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_symlink() or entry.is_dir():
+                    pending.append(Path(entry.path))
+                if linked and entry.is_file() and os.path.samestat(identity, entry.stat()):
+                    return True
+    return False
+
+
 def database_path(root: Path, database: Path) -> Path:
     archive = root.resolve()
     target = database.resolve()
     parents = (*database.absolute().parents, *target.parents)
-    if any(p.match(CAPTURE_PATTERN) and p.parent.resolve() == archive for p in parents) or any(
-        target.is_relative_to(folder.resolve())
-        for folder in archive.glob(CAPTURE_PATTERN) if folder.is_symlink()
-    ):
+    inside_capture = any(p.match(CAPTURE_PATTERN) and p.parent.resolve() == archive for p in parents)
+    if inside_capture or aliases_capture(archive, target):
         raise ValueError("Choose a database outside the numbered captures")
     return target
 
