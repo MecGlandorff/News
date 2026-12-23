@@ -1,8 +1,9 @@
 import json
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import closing
-from threading import Barrier
+from multiprocessing import get_context
+from threading import Barrier, Event
 
 import pytest
 
@@ -189,6 +190,54 @@ def test_capture_link_cycle_allows_a_separate_database(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM captures").fetchone() == (1,)
 
 
+def test_import_protects_capture_ancestors_with_different_case(tmp_path):
+    root = tmp_path / "captures"
+    folder = capture(root, 20, []).parent
+    alternate = tmp_path / "CAPTURES"
+    if not alternate.exists():
+        pytest.skip("The temporary filesystem is case-sensitive")
+    feed = folder / "raw.xml"
+    feed.touch()
+
+    for relative in ("raw.xml", "new/stories.db"):
+        path = alternate / folder.name / relative
+        with pytest.raises(SystemExit) as exc:
+            main(["import", "--captures", str(root), "--db", str(path)])
+        assert exc.value.code == 2
+    assert feed.read_bytes() == b""
+    assert not (folder / "new").exists()
+
+
+@pytest.mark.parametrize("suffix", ["journal", "wal", "shm"])
+@pytest.mark.parametrize("link", ["hard link", "sidecar symlink", "feed symlink"])
+def test_import_protects_captures_aliased_by_sqlite_sidecars(tmp_path, suffix, link):
+    root = tmp_path / "captures"
+    capture(root, 19, [])
+    path = tmp_path / "stories.db"
+    args = ["import", "--captures", str(root), "--db", str(path)]
+    main(args)
+    original = path.read_bytes()
+    feed = capture(root, 20, []).parent / "raw.xml"
+    sidecar = tmp_path / f"stories.db-{suffix}"
+    if link == "feed symlink":
+        sidecar.touch()
+        feed.symlink_to(sidecar)
+    else:
+        feed.touch()
+        if link == "hard link":
+            sidecar.hardlink_to(feed)
+        else:
+            sidecar.symlink_to(feed)
+
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+
+    assert exc.value.code == 2
+    assert path.read_bytes() == original
+    assert sidecar.samefile(feed)
+    assert feed.read_bytes() == b""
+
+
 def test_import_leaves_an_unrelated_database_untouched(tmp_path, capsys):
     db_path = tmp_path / "stories.db"
     with closing(sqlite3.connect(db_path)) as db:
@@ -264,8 +313,8 @@ def test_import_recovers_a_news_database_missing_its_last_page(tmp_path):
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
-@pytest.mark.parametrize("suffix", ["journal", "wal"])
-def test_import_leaves_an_apparently_empty_foreign_database_untouched(tmp_path, suffix):
+@pytest.mark.parametrize("suffix, hard_link", [("journal", False), ("wal", False), ("wal", True)])
+def test_import_leaves_an_apparently_empty_foreign_database_untouched(tmp_path, suffix, hard_link):
     capture(tmp_path, 20, [])
     path = tmp_path / "stories.db"
     sidecar = tmp_path / f"stories.db-{suffix}"
@@ -285,14 +334,49 @@ def test_import_leaves_an_apparently_empty_foreign_database_untouched(tmp_path, 
         image = path.read_bytes()
     path.write_bytes(image)
     sidecar.write_bytes(pending)
+    destination = path
+    if hard_link:
+        destination = tmp_path / "alias.db"
+        destination.hardlink_to(path)
 
     with pytest.raises(SystemExit) as exc:
-        main(["import", "--captures", str(tmp_path), "--db", str(path)])
+        main(["import", "--captures", str(tmp_path), "--db", str(destination)])
 
     assert exc.value.code == 2
     assert path.read_bytes() == image
     assert sidecar.read_bytes() == pending
     assert not (tmp_path / "stories.db-shm").exists()
+
+
+def try_write(path):
+    with closing(sqlite3.connect(path, timeout=0)) as db:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as error:
+            return error.sqlite_errorcode
+        return sqlite3.SQLITE_OK
+
+
+def test_second_import_preserves_the_write_lock_against_other_processes(tmp_path):
+    path = tmp_path / "stories.db"
+    capture(tmp_path, 20, [])
+    started = Event()
+
+    def second_import():
+        started.set()
+        main(["import", "--captures", str(tmp_path), "--db", str(path)])
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as thread,
+        ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as process,
+    ):
+        with store.open_database(path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            pending = thread.submit(second_import)
+            assert started.wait(timeout=5)
+            assert process.submit(try_write, path).result() == sqlite3.SQLITE_BUSY
+        pending.result()
+        assert process.submit(try_write, path).result() == sqlite3.SQLITE_OK
 
 
 def test_concurrent_first_imports_share_an_empty_destination(tmp_path):

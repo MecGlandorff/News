@@ -3,18 +3,21 @@
 import hashlib
 import json
 import sqlite3
+import stat
 import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 
 from news.sources import utc_time
 
 
 APPLICATION_ID = 0x4E455732  # NEW2
 UNOWNED_DATABASE = "Choose an empty database or an existing News2.0 database"
+_import_lock = Lock()
 
 
 def check_ownership(db: sqlite3.Connection) -> int:
@@ -26,11 +29,23 @@ def check_ownership(db: sqlite3.Connection) -> int:
     return application
 
 
+def database_files(path: Path) -> tuple[Path, ...]:
+    return tuple(path.with_name(path.name + suffix) for suffix in ("", "-journal", "-wal", "-shm"))
+
+
 def check_destination(path: Path) -> None:
-    journal = path.with_name(path.name + "-journal")
-    wal = path.with_name(path.name + "-wal")
+    files = database_files(path)
+    _, journal, wal, _ = files
     deadline = time.monotonic() + 1
     while True:
+        for location in files:
+            try:
+                info = location.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
+                raise ValueError(f"Cannot import through a linked SQLite file ({location})")
+
         try:
             with path.open("rb") as file:
                 header = file.read(72)
@@ -52,10 +67,11 @@ def check_destination(path: Path) -> None:
 
 @contextmanager
 def open_database(path: Path) -> Iterator[sqlite3.Connection]:
-    check_destination(path)
-    with closing(sqlite3.connect(path)) as db:
-        initialize(db)
-        yield db
+    with _import_lock:
+        check_destination(path)
+        with closing(sqlite3.connect(path)) as db:
+            initialize(db)
+            yield db
 
 
 def initialize(db: sqlite3.Connection) -> None:
