@@ -48,6 +48,36 @@ feed. A feed that returned duplicates can still have observed the article.
 
 The command reads local files only and leaves the collector archive intact.
 
+## Importing saved news
+
+To keep a local history across all saved captures, run the import from the
+project directory.
+
+```sh
+uv run news import
+```
+
+The command reads the same archive as `news inspect` and creates
+`.news/stories.db`. Use `--captures` to choose another archive or `--db`
+to choose another SQLite file. The import runs offline and leaves the
+archive intact.
+
+The exact source name and URL identify an article. Each distinct
+combination of headline and RSS body is a version. If a headline changes
+from Friday to Monday and back to Friday while the body stays the same,
+the database holds two versions and three observations. Each observation
+points back to its capture ID and position in the article list.
+
+The import keeps publication time separate from feed retrieval time. If
+several feeds could have supplied the article at different times, the
+retrieval time stays unknown. The capture retains the original feed
+coverage, even when every feed failed.
+
+The counts show what this run added. Each capture is saved in one
+transaction, so you can rerun the command after an interruption. If a
+known capture ID has different contents, the import stops and reports
+the file. Earlier captures stay intact.
+
 ## Editorial proposals and reviews
 
 News2.0 defines two [JSON schemas](src/news/schemas.py).

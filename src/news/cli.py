@@ -1,14 +1,21 @@
-"""Inspect saved RSS captures without starting the collector."""
+"""Inspect and import saved RSS captures without starting the collector."""
 
 import argparse
 import json
+import os
+import sqlite3
+import stat
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from unicodedata import category
 
-from news.sources import Observation, Passage, changed_passages
+from news import store
+from news.sources import Observation, Passage, changed_passages, utc_time
+
+
+CAPTURE_PATTERN = "[0-9]" * 8 + "-?*"
 
 
 @dataclass
@@ -27,6 +34,7 @@ class Source:
 
 @dataclass
 class Capture:
+    manifest: dict
     time: str
     sources: dict[str, Source]
     available: int
@@ -38,21 +46,13 @@ class Capture:
         return f"{self.available}/{self.feed_count} {noun} available"
 
 
-def utc_time(value: str) -> datetime:
-    time = datetime.fromisoformat(value)
-    if time.tzinfo is None:
-        raise ValueError("missing timezone in capture timestamp")
-    return time.astimezone(UTC)
-
-
 def read_capture(path: Path) -> Capture:
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
         version = manifest["version"]
         if type(version) is not int or version != 1:
             raise ValueError("unsupported manifest version")
-        time = utc_time(manifest["captured_at"])
-        capture = read_coverage(manifest["coverage"], time)
+        capture = read_coverage(manifest)
         if not isinstance(manifest["articles"], list):
             raise ValueError("expected an article list")
         for index, item in enumerate(manifest["articles"]):
@@ -63,7 +63,9 @@ def read_capture(path: Path) -> Capture:
         raise ValueError(f"Invalid capture {path} ({error})") from error
 
 
-def read_coverage(coverage: dict, time: datetime) -> Capture:
+def read_coverage(manifest: dict) -> Capture:
+    time = utc_time(manifest["captured_at"])
+    coverage = manifest["coverage"]
     feeds = coverage["feeds"]
     if not feeds or coverage.get("planned_feeds", len(feeds)) != len(feeds):
         raise ValueError("incomplete feed list")
@@ -89,7 +91,9 @@ def read_coverage(coverage: dict, time: datetime) -> Capture:
     )
     if type(invalid) is not int or invalid < 0:
         raise ValueError("invalid item count must be a nonnegative integer")
-    return Capture(time.strftime("%d %B %Y, %H:%M UTC"), sources, available, len(feeds), invalid)
+    return Capture(
+        manifest, time.strftime("%d %B %Y, %H:%M UTC"), sources, available, len(feeds), invalid
+    )
 
 
 def add_article(sources: dict[str, Source], item: dict, locator: str) -> None:
@@ -148,11 +152,15 @@ def display_name(name: str) -> str:
     return repr(name)
 
 
-def inspect_captures(root: Path) -> None:
-    capture_pattern = "[0-9]" * 8 + "-?*"
-    paths = sorted(root.glob(f"{capture_pattern}/manifest.json"))
+def capture_paths(root: Path) -> list[Path]:
+    paths = sorted(root.glob(f"{CAPTURE_PATTERN}/manifest.json"))
     if not paths:
         raise ValueError(f"No captures found in {root}. Use --captures to choose the archive.")
+    return paths
+
+
+def inspect_captures(root: Path) -> None:
+    paths = capture_paths(root)
     current = read_capture(paths[-1])
     previous = read_capture(paths[-2]) if len(paths) > 1 else None
 
@@ -190,16 +198,93 @@ def inspect_captures(root: Path) -> None:
             print(f"  {label} capture has incomplete coverage ({capture.invalid} invalid {noun})")
 
 
+def aliases_capture(archive: Path, target: Path) -> bool:
+    files = store.database_files(target)
+    destinations = set()
+    for path in (*target.parents, *files):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        destinations.add((info.st_dev, info.st_ino))
+
+    pending = list(archive.glob(CAPTURE_PATTERN))
+    visited = set()
+    while pending:
+        path = pending.pop()
+        if path.is_symlink():
+            resolved = os.path.realpath(path)
+            if any(file.is_relative_to(resolved) for file in files):
+                return True
+        if not path.exists():
+            continue
+        info = path.stat()
+        key = (info.st_dev, info.st_ino)
+        if key in destinations:
+            return True
+        if key in visited or not stat.S_ISDIR(info.st_mode):
+            continue
+        visited.add(key)
+        with os.scandir(path) as entries:
+            for entry in entries:
+                if entry.is_symlink() or entry.is_dir():
+                    pending.append(Path(entry.path))
+    return False
+
+
+def database_path(root: Path, database: Path) -> Path:
+    archive = root.resolve()
+    target = database.resolve()
+    parents = (*database.absolute().parents, *target.parents)
+    inside_capture = any(
+        p.match(CAPTURE_PATTERN) and p.parent.is_dir() and p.parent.samefile(archive)
+        for p in parents
+    )
+    if inside_capture or aliases_capture(archive, target):
+        raise ValueError("Choose a database outside the numbered captures")
+    return target
+
+
+def import_captures(root: Path, database: Path) -> None:
+    paths = capture_paths(root)
+    database = database_path(root, database)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with store.open_database(database) as db:
+        added = Counter()
+        for path in paths:
+            capture = read_capture(path)
+            times = {name: source.observed_at for name, source in capture.sources.items()}
+            try:
+                added.update(store.save_capture(db, capture.manifest, times))
+            except (ValueError, sqlite3.Error) as error:
+                raise ValueError(f"Cannot import {path} ({error})") from error
+    for label, key in (
+        ("Captures imported", "captures"), ("Articles", "articles"),
+        ("Article versions", "versions"), ("Observations", "observations"),
+    ):
+        print(f"{label:<24}{added[key]:,}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="news")
-    commands = parser.add_subparsers(required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect", help="Compare the latest two saved captures")
-    inspect.add_argument(
-        "--captures", type=Path, default=Path(".news/dogfood/captures"),
-        help="Directory containing numbered collector captures (default: %(default)s)",
+    ingest = commands.add_parser("import", help="Store saved captures in SQLite")
+    for command in (inspect, ingest):
+        command.add_argument(
+            "--captures", type=Path, default=Path(".news/dogfood/captures"),
+            help="Directory containing numbered collector captures (default: %(default)s)",
+        )
+    ingest.add_argument(
+        "--db", type=Path, default=Path(".news/stories.db"),
+        help="SQLite database for source observations (default: %(default)s)",
     )
     args = parser.parse_args(argv)
     try:
-        inspect_captures(args.captures)
-    except (OSError, ValueError) as error:
-        inspect.error(str(error))
+        if args.command == "import":
+            import_captures(args.captures, args.db)
+        else:
+            inspect_captures(args.captures)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        command = ingest if args.command == "import" else inspect
+        command.error(str(error))
