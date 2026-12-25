@@ -1,0 +1,178 @@
+"""Compare curated claims with the original passages in two saved captures."""
+
+import json
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import jsonschema
+
+from news import schemas, store
+from news.sources import display_text, utc_time
+
+
+FIELD = {"type": "string", "pattern": r"^\S+( \S+)*\Z"}
+EVENT_FILE = schemas.obj(
+    id=FIELD, title=FIELD, story=FIELD,
+    claims=schemas.arr(schemas.obj(
+        topic=FIELD, value=FIELD, corrects={"anyOf": [FIELD, {"type": "null"}]},
+        source_version={"type": "string", "pattern": r"^.+/articles/(0|[1-9][0-9]*)\Z"},
+        passage_id=schemas.enum("title", "text"), quote={"type": "string", "pattern": r"\S"},
+    )),
+)
+
+
+def read_event(path: Path) -> dict:
+    event = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        jsonschema.Draft202012Validator(EVENT_FILE).validate(event)
+    except jsonschema.ValidationError as error:
+        raise ValueError(f"{error.json_path} {error.message}") from error
+    return event
+
+
+@dataclass(frozen=True)
+class Claim:
+    topic: str
+    value: str
+    corrects: str | None = None
+
+
+@dataclass(frozen=True)
+class Report:
+    number: int
+    capture: str
+    claim: Claim
+    source: str
+    url: str
+    locator: str
+    quote: str
+    captured: datetime
+    observed: datetime
+
+
+def read_report(db: sqlite3.Connection, number: int, item: dict) -> Report:
+    version = item["source_version"]
+    locator = display_text(version + "/" + item["passage_id"])
+    capture, _, index = version.rpartition("/articles/")
+    row = db.execute("""
+        SELECT c.captured_at, o.observed_at, a.source, a.url, v.title, v.body
+        FROM observations o JOIN captures c ON c.id = o.capture_id
+        JOIN article_versions v ON v.id = o.version_id
+        JOIN articles a ON a.id = v.article_id
+        WHERE o.capture_id = ? AND o.article_index = ?
+    """, (capture, index)).fetchone()
+    if not row:
+        raise ValueError(f"Unknown observation {locator}")
+    captured, observed, source, url, title, body = row
+    if observed is None:
+        raise ValueError(f"Unknown retrieval time for {locator}")
+    passage = item["passage_id"]
+    quote = item["quote"]
+    if quote not in {"title": title, "text": body}[passage]:
+        raise ValueError(f"Quote missing from {locator}")
+    claim = Claim(item["topic"], item["value"], item["corrects"])
+    return Report(
+        number, capture, claim, display_text(source), display_text(url), locator,
+        display_text(quote),
+        utc_time(captured), utc_time(observed),
+    )
+
+
+def compare_claims(previous: list[Claim], current: list[Claim]) -> list[Claim]:
+    """Group matching claims across outlets and keep the explicit correction."""
+    known = {(c.topic, c.value) for c in previous}
+    corrected = {(c.topic, c.value) for c in current if c.corrects}
+    reported = known | corrected
+    changes = []
+    for claim in dict.fromkeys(current):
+        if claim in previous:
+            continue
+        if claim.corrects:
+            if claim.value == claim.corrects or (claim.topic, claim.corrects) not in known:
+                raise ValueError(f"Correction must cite a different previous value for {claim.topic}")
+        elif (claim.topic, claim.value) in reported:
+            continue
+        changes.append(claim)
+    return changes
+
+
+def read_reports(database: Path, claims: list[dict]) -> list[Report]:
+    uri = f"{database.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        if store.check_ownership(db) != store.APPLICATION_ID:
+            raise ValueError("Expected a News2.0 database")
+        return [read_report(db, n, item) for n, item in enumerate(claims, 1)]
+
+
+def snapshots(reports: list[Report]) -> tuple[list[Report], list[Report]]:
+    by_capture = defaultdict(list)
+    for report in reports:
+        by_capture[report.capture].append(report)
+    if len(by_capture) != 2:
+        raise ValueError("Select exactly two captures")
+    previous, current = sorted(by_capture.values(), key=lambda group: group[0].captured)
+    if previous[0].captured == current[0].captured:
+        raise ValueError("Select captures with distinct timestamps")
+    if max(r.observed for r in previous) >= min(r.observed for r in current):
+        raise ValueError("Source retrieval times must advance between captures")
+    return previous, current
+
+
+def references(reports: list[Report], topic: str, value: str, *, correction=None) -> str:
+    return ", ".join(
+        f"{r.source} [{r.number}]" for r in reports
+        if r.claim.topic == topic and r.claim.value == value
+        and (correction is None or r.claim.corrects == correction)
+    )
+
+
+def show_change(claim: Claim, previous: list[Report], current: list[Report]) -> None:
+    topic = claim.topic
+    cited = references(current, topic, claim.value, correction=claim.corrects)
+    if claim.corrects:
+        prior = references(previous, topic, claim.corrects)
+        print(f"  Correction · {topic} · {claim.corrects} ({prior}) → {claim.value} ({cited})")
+        return
+
+    prior_values = dict.fromkeys(r.claim.value for r in previous if r.claim.topic == topic)
+    other_value = any(r.claim.topic == topic and r.claim.value != claim.value for r in current)
+    label = "Unresolved" if prior_values or other_value else "New report"
+    print(f"  {label} · {topic} · {claim.value} ({cited})")
+    for value in prior_values:
+        print(f"    Previously reported · {value} ({references(previous, topic, value)})")
+
+
+def show_event(path: Path, database: Path) -> None:
+    event = read_event(path)
+    reports = read_reports(database, event["claims"])
+    previous, current = snapshots(reports)
+    changes = compare_claims([r.claim for r in previous], [r.claim for r in current])
+    baseline = max(r.observed for r in previous)
+    cutoff = max(r.observed for r in current)
+
+    print(f"{event['story']} / {event['title']}")
+    print(f"\nWhat changed since {baseline.isoformat()}")
+    if not changes:
+        print("  No new claims in the selected reports.")
+    for claim in changes:
+        show_change(claim, previous, current)
+
+    print(f"\nCurrent picture at {cutoff.isoformat()}")
+    for topic, value in dict.fromkeys((r.claim.topic, r.claim.value) for r in current):
+        print(f"  {topic} · {value} — {references(current, topic, value)}")
+
+    if changes:
+        topics = ", ".join(dict.fromkeys(c.topic for c in changes))
+        print("\nOpen question")
+        print(f"  What did sources report about {event['title']} ({event['story']}) "
+              f"by {cutoff.isoformat()}?")
+        print(f"  Topics · {topics}")
+
+    print("\nEvidence")
+    for report in reports:
+        print(f"  [{report.number}] {report.source} · {report.locator} · {report.url}")
+        print(f"      Observed {report.observed.isoformat()} · “{report.quote}”")

@@ -1,4 +1,4 @@
-"""Inspect and import saved RSS captures without starting the collector."""
+"""Inspect saved news without starting the collector."""
 
 import argparse
 import json
@@ -9,10 +9,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from unicodedata import category
 
 from news import store
-from news.sources import Observation, Passage, changed_passages, utc_time
+from news.events import show_event
+from news.sources import Observation, Passage, changed_passages, display_text, utc_time
 
 
 CAPTURE_PATTERN = "[0-9]" * 8 + "-?*"
@@ -146,12 +146,6 @@ def count_changes(current: dict[str, Source], previous: dict[str, Source]) -> Co
     return totals
 
 
-def display_name(name: str) -> str:
-    if all(char.isprintable() or category(char) == "Zs" for char in name):
-        return name
-    return repr(name)
-
-
 def capture_paths(root: Path) -> list[Path]:
     paths = sorted(root.glob(f"{CAPTURE_PATTERN}/manifest.json"))
     if not paths:
@@ -166,7 +160,7 @@ def inspect_captures(root: Path) -> None:
 
     print(f"News2.0 · {current.time}")
     print("\nSources")
-    rows = [(display_name(name), source) for name, source in current.sources.items()]
+    rows = [(display_text(name), source) for name, source in current.sources.items()]
     width = max(len(name) for name, _ in rows)
     for name, source in rows:
         count = source.article_count
@@ -270,21 +264,25 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect", help="Compare the latest two saved captures")
     ingest = commands.add_parser("import", help="Store saved captures in SQLite")
+    event = commands.add_parser("event", help="Compare claims about one event across two captures")
+    event.add_argument("file", type=Path, help="Event file with claims and quoted evidence")
     for command in (inspect, ingest):
         command.add_argument(
             "--captures", type=Path, default=Path(".news/dogfood/captures"),
             help="Directory containing numbered collector captures (default: %(default)s)",
         )
-    ingest.add_argument(
-        "--db", type=Path, default=Path(".news/stories.db"),
-        help="SQLite database for source observations (default: %(default)s)",
-    )
+    for command in (ingest, event):
+        command.add_argument(
+            "--db", type=Path, default=Path(".news/stories.db"),
+            help="SQLite database for source observations (default: %(default)s)",
+        )
     args = parser.parse_args(argv)
     try:
-        if args.command == "import":
+        if args.command == "event":
+            show_event(args.file, args.db)
+        elif args.command == "import":
             import_captures(args.captures, args.db)
         else:
             inspect_captures(args.captures)
     except (OSError, ValueError, sqlite3.Error) as error:
-        command = ingest if args.command == "import" else inspect
-        command.error(str(error))
+        commands.choices[args.command].error(str(error))

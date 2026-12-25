@@ -1,0 +1,39 @@
+{
+  "id": "east-bridge-crash",
+  "title": "East Bridge bus crash",
+  "story": "Lanton transport",
+  "claims": [
+    {
+      "topic": "Police injury count",
+      "value": "12",
+      "corrects": null,
+      "source_version": "00000018-example/articles/0",
+      "passage_id": "text",
+      "quote": "Police report 12 injured at East Bridge."
+    },
+    {
+      "topic": "Police injury count",
+      "value": "15",
+      "corrects": "12",
+      "source_version": "00000019-example/articles/0",
+      "passage_id": "text",
+      "quote": "Police correct the East Bridge injury count from 12 to 15."
+    },
+    {
+      "topic": "Police injury count",
+      "value": "15",
+      "corrects": null,
+      "source_version": "00000019-example/articles/1",
+      "passage_id": "text",
+      "quote": "Police report 15 injured at East Bridge."
+    },
+    {
+      "topic": "Inspection",
+      "value": "ordered by the mayor",
+      "corrects": null,
+      "source_version": "00000019-example/articles/0",
+      "passage_id": "text",
+      "quote": "The mayor ordered an inspection of East Bridge."
+    }
+  ]
+}

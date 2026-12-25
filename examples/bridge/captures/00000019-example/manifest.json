@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "id": "00000019-example",
+  "day": "2026-12-19",
+  "captured_at": "2026-12-19T08:00:00+00:00",
+  "coverage": {
+    "feeds": [
+      {
+        "name": "Daily",
+        "status": "ok",
+        "retrieved_at": "2026-12-19T08:00:00+00:00",
+        "url": "https://example.org/feed/0"
+      },
+      {
+        "name": "City",
+        "status": "ok",
+        "retrieved_at": "2026-12-19T08:00:00+00:00",
+        "url": "https://example.org/feed/1"
+      }
+    ],
+    "planned_feeds": 2,
+    "invalid": 0
+  },
+  "articles": [
+    {
+      "id": "https://wire.example/east",
+      "url": "https://wire.example/east",
+      "source": "Daily",
+      "title": "Bus crashes at East Bridge in Lanton",
+      "text": "Police correct the East Bridge injury count from 12 to 15. The mayor ordered an inspection of East Bridge.",
+      "published_at": "2026-12-19T07:30:00+00:00"
+    },
+    {
+      "id": "https://city.example/live",
+      "url": "https://city.example/live",
+      "source": "City",
+      "title": "Live updates from Lanton",
+      "text": "Police report 15 injured at East Bridge. West Bridge reopened.",
+      "published_at": "2026-12-19T07:30:00+00:00"
+    }
+  ]
+}
