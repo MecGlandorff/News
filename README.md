@@ -78,6 +78,62 @@ transaction, so you can rerun the command after an interruption. If a
 known capture ID has different contents, the import stops and reports
 the file. Earlier captures stay intact.
 
+## Following one event
+
+Use two saved captures to see what the selected sources reported, what
+changed and which passages support each claim. Try the fictional example
+in a separate database.
+
+```sh
+uv run --locked news import --captures examples/bridge/captures --db .news/bridge.db
+uv run --locked news event examples/bridge/event.json --db .news/bridge.db
+```
+
+The police correct the injury count from 12 to 15. Daily reports the
+correction and City repeats the new figure. Only Daily reports an
+inspection order. The order and the correction appear separately.
+The bulletin about West Bridge stays out of the East Bridge event.
+
+### What the editor supplies
+
+Start with the [example event file](examples/bridge/event.json). Give the
+incident an ID, a neutral title and the name of its broader story. Check
+the place, actors, time and action before linking a passage. Two incidents
+in the same city can share a story while keeping separate events.
+
+For each claim, provide a topic and a value. Include the speaker in the
+topic when attribution matters. Keep units, qualifiers and time references
+in the value. Use the same wording for equivalent reports across languages.
+Set `corrects` to the earlier value only when the quoted source explicitly
+corrects it. Otherwise use `null`.
+
+Identify the capture and zero-based article index with
+`<capture-id>/articles/<index>`. Choose `title` or `text` and copy an exact
+quote. News2.0 checks the passage against the imported version and gets
+the outlet, URL and retrieval time from SQLite. The editor remains
+responsible for whether the passage actually supports the claim and
+belongs to the event.
+
+### When a question opens
+
+The command compares two captures with known, ordered retrieval times.
+It groups identical topic and value pairs. It prints one question for
+the event when a value changes, a new topic appears or a source explicitly
+corrects an earlier claim for the first time in the comparison. Each
+figure keeps its source. A lower minimum alone cannot establish a
+decrease. The current picture covers only the selected reports in the
+newer capture.
+
+The question uses the title, story, changed topics and latest retrieval
+time. Keep those labels neutral so they do not disclose the expected
+answer. A repeat adds no new question. Running the same comparison again
+reproduces the same output.
+
+The command reads SQLite offline. It does not launch researchers, store
+their answers or infer event membership. Before connecting a live
+researcher, check that a restart cannot repeat a search and that two
+researchers citing the same dispatch preserve its common origin.
+
 ## Editorial proposals and reviews
 
 News2.0 defines two [JSON schemas](src/news/schemas.py).

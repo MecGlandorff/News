@@ -1,5 +1,15 @@
 # Project log
 
+## 2026-12-25
+
+[`news event`](../README.md#following-one-event) compares manually linked
+claims in two imported captures. It shows changes before the latest
+reports, cites the saved passages and asks one question about new material.
+The [bridge example](../examples/bridge/event.json) and
+[event tests](../tests/test_event.py) distinguish a correction, a repeated
+count and a separate inspection order. The command leaves the question
+open for further research.
+
 ## 2026-12-23
 
 [`news import`](../README.md#importing-saved-news) stores each observation
