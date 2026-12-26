@@ -4,7 +4,6 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -116,11 +115,7 @@ def read_event_with_reports(path: Path, database: Path) -> tuple[dict, list[Repo
         if any(file.exists() and path.samefile(file) for file in store.database_files(database)):
             raise ValueError("Choose an event file separate from the database and its sidecars")
         event = read_event(path)
-        store.check_database_files(database)
-        uri = f"{database.as_uri()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            if store.check_ownership(db) != store.APPLICATION_ID:
-                raise ValueError("Expected a News2.0 database")
+        with store.read_database(database) as db:
             reports = [read_report(db, n, item) for n, item in enumerate(event["claims"], 1)]
     return event, reports
 

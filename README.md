@@ -155,6 +155,37 @@ event membership. Before connecting a live researcher, check that a
 restart cannot repeat a search and that two researchers citing the same
 dispatch preserve its common origin.
 
+## Tracing one observation
+
+Copy a reference from `news event` to compare the saved article with
+earlier wording. After importing the bridge example, run
+
+```sh
+uv run --locked news trace 00000019-example/articles/0/text --db .news/bridge.db
+```
+
+Daily's headline stayed the same. The saved text changed from an injury
+count of 12 to a correction giving 15. You can also use `/title` or leave
+off the field. All three forms show both fields so you can check the
+quote in context.
+
+The command reads the local database offline. It follows the exact source
+name and URL back to the most recent earlier retrieval. If a whole version
+or just one field returns, you can follow the printed reference to its
+last match. Simultaneous versions appear together. Their order is unknown.
+
+Later captures and later retrievals are excluded. If an observation has
+an ambiguous retrieval time, the command flags the gap and withholds the
+list of new fields. It stops if the selected observation itself has no
+known retrieval time.
+
+“New text” means the wording has not appeared before in this article's
+ordered history. Even a spelling edit can qualify. A few English and
+Dutch phrases flag possible editorial notices for review. The command
+quotes up to 400 characters from the start of the notice and keeps the
+full saved passage below. A notice can already be present in the first
+copy. Check the saved wording before drawing conclusions about a claim.
+
 ## Editorial proposals and reviews
 
 News2.0 defines two [JSON schemas](src/news/schemas.py).

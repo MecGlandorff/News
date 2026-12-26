@@ -1,5 +1,14 @@
 # Project log
 
+## 2026-12-26
+
+[`news trace`](../README.md#tracing-one-observation) follows an evidence
+reference from `news event` back to the saved headline and text. A
+restored headline now points to its earlier appearance. The
+[trace tests](../tests/test_trace.py) cover simultaneous versions,
+overlapping captures and gaps in retrieval times. These checks help a
+reader separate a wording change from a new fact.
+
 ## 2026-12-25
 
 [`news event`](../README.md#following-one-event) compares manually linked

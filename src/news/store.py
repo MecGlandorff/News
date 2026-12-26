@@ -75,6 +75,18 @@ def check_destination(path: Path) -> None:
 
 
 @contextmanager
+def read_database(path: Path) -> Iterator[sqlite3.Connection]:
+    """Read one consistent snapshot while the caller holds database_lock."""
+    path = path.parent.resolve(strict=True) / path.name
+    check_database_files(path)
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        if check_ownership(db) != APPLICATION_ID:
+            raise ValueError("Expected a News2.0 database")
+        yield db
+
+
+@contextmanager
 def open_database(path: Path) -> Iterator[sqlite3.Connection]:
     with database_lock:
         check_destination(path)
