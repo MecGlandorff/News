@@ -132,13 +132,18 @@ one question for the event. Repeats alone prompt none. The question
 uses the title, story, changed topics and latest retrieval time. Running
 the same comparison again reproduces the same output.
 
-If a question label contains an outlet name or claim value from either
-capture, the command warns you and withholds the question. It still shows
-the comparison and evidence. The check covers individual labels, the
-title with the story in parentheses and the comma-separated topic list.
-It matches whole words and phrases regardless of case and skips the
-timestamp. Review the labels yourself for paraphrases and other clues
-that could give away the answer.
+The command checks each label and both lines of the question for outlet
+names and claim values from either capture. A match can span a label and
+the surrounding wording. For example, the title “£50,000 reward” would
+reveal the answer “about £50,000” after “What did sources report about”.
+The command warns you and withholds the question while still showing the
+comparison and evidence.
+
+The check ignores case and treats runs of whitespace as a single space.
+It matches “$50,000” in “US$50,000” but skips “15” inside “150”. Matches
+confined to the fixed wording or timestamp do not count. Review the
+labels yourself for paraphrases and other clues that could give away
+the answer.
 
 The command reads an existing SQLite archive offline, including committed
 changes in its write-ahead log. Keep the event file separate from the

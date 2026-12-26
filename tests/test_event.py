@@ -312,6 +312,56 @@ def test_joined_question_labels_cannot_reveal_an_answer(bridge, capsys, location
     assert "Current picture" in out and "East Bridge in Lanton" in out.split("Evidence")[1]
 
 
+@pytest.mark.parametrize(("title", "topic", "answer", "source"), [
+    ("£50,000 reward", "Offer", "about £50,000", "Daily"),
+    ("US$50,000 reward", "Offer", "$50,000", "Daily"),
+    ("50%off promotion", "Discount", "50%", "Daily"),
+    ("Council announcement", "Offer", "Lanton) by", "Daily"),
+    ("Council announcement", "Offer", "Topics · Offer", "Daily"),
+    ("Council announcement", "City", "approved", "Topics  ·  ＣＩＴＹ"),
+    ("Council announcement", "US$50,000 reward", "$50,000", "Daily"),
+    ("Council announcement", "50%off promotion", "50%", "Daily"),
+])
+def test_question_boundaries_cannot_disclose_answers_or_outlets(
+    tmp_path, capsys, title, topic, answer, source
+):
+    claims = []
+    for day, value in [(18, "pending"), (19, answer)]:
+        item = article("https://daily.example/bulletin", f"The bulletin reads “{value}”.")
+        item["source"] = source
+        capture(tmp_path, day, [item], feeds={source: "ok"})
+        claims.append({
+            "topic": topic, "value": value, "corrects": None, "quote": item["text"],
+            "source_version": f"{day:08d}-example/articles/0", "passage_id": "text",
+        })
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps({
+        "id": "offer", "title": title, "story": "Lanton", "claims": claims,
+    }))
+    db = tmp_path / "stories.db"
+    main(["import", "--captures", str(tmp_path), "--db", str(db)])
+    capsys.readouterr()
+
+    main(["event", str(path), "--db", str(db)])
+
+    out = capsys.readouterr().out
+    assert "question withheld" in out and "Open question" not in out
+    assert "What did sources report" not in out and "\n  Topics · " not in out
+    assert answer in out.split("Current picture")[0]
+    assert "https://daily.example/bulletin" in out.split("Evidence")[1]
+
+
+@pytest.mark.parametrize("fixed", ["report about", ") by", "Topics ·", ",", "2026-12-19"])
+def test_fixed_question_text_alone_does_not_withhold_a_question(bridge, capsys, fixed):
+    path = Path(bridge[1])
+    event = json.loads(path.read_text())
+    event["claims"][-1]["value"] = fixed
+    path.write_text(json.dumps(event))
+    main(bridge)
+    question = capsys.readouterr().out.split("Open question")[1].split("Evidence")[0]
+    assert fixed in question
+
+
 def test_partial_words_and_dates_do_not_withhold_a_question(bridge, capsys):
     path = Path(bridge[1])
     event = json.loads(path.read_text())

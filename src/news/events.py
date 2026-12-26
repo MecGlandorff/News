@@ -162,16 +162,44 @@ def show_change(claim: Claim, previous: list[Report], current: list[Report]) -> 
         print(f"    Previously reported · {value} ({references(previous, topic, value)})")
 
 
-def reveals_answer(labels: list[str], reports: list[Report]) -> bool:
-    text = normalize("NFKC", "\n".join(labels)).casefold()
+def match_text(text: str) -> str:
+    return " ".join(normalize("NFKC", text).casefold().split())
+
+
+def answer_patterns(reports: list[Report]) -> list[re.Pattern[str]]:
     known = {
-        term for r in reports for term in (r.source, r.claim.value, r.claim.corrects) if term
+        match_text(term) for r in reports for term in (r.source, r.claim.value, r.claim.corrects)
+        if term
     }
-    for term in known:
-        phrase = normalize("NFKC", " ".join(term.split())).casefold()
-        if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text):
-            return True
-    return False
+    patterns = []
+    for phrase in known - {""}:
+        left = r"\b" if re.match(r"\w", phrase) else ""
+        right = r"\b" if re.search(r"\w$", phrase) else ""
+        patterns.append(re.compile(left + re.escape(phrase) + right))
+    return patterns
+
+
+def checked_question_line(
+    patterns: list[re.Pattern[str]], labels: list[str], *, prefix: str, separator: str, suffix: str = ""
+) -> str | None:
+    line = prefix + separator.join(labels) + suffix
+    text = match_text(line)
+    spans = []
+    offset = len(prefix)
+    for label in labels:
+        field = match_text(label)
+        if any(pattern.search(field) for pattern in patterns):
+            return None
+        start = text.index(field, offset)
+        end = start + len(field)
+        spans.append((start, end))
+        offset = end + len(separator)
+
+    for pattern in patterns:
+        for match in pattern.finditer(text):
+            if any(match.start() < end and match.end() > start for start, end in spans):
+                return None
+    return line
 
 
 def show_event(path: Path, database: Path) -> None:
@@ -207,16 +235,19 @@ def show_event(path: Path, database: Path) -> None:
         print(f"  {topic} · {value} — {references(current, topic, value)}")
 
     if changes:
+        patterns = answer_patterns(reports)
+        question = checked_question_line(
+            patterns, [event["title"], event["story"]],
+            prefix="What did sources report about ", separator=" (", suffix=") by",
+        )
         topics = list(dict.fromkeys(c.topic for c in changes))
-        subject = f"{event['title']} ({event['story']})"
-        topic_list = ", ".join(topics)
-        labels = [event["title"], event["story"], *topics, subject, topic_list]
-        if reveals_answer(labels, reports):
+        topic_line = checked_question_line(patterns, topics, prefix="Topics · ", separator=", ")
+        if question is None or topic_line is None:
             print("\nWarning · Research question withheld. A label names an outlet or gives a value.")
         else:
             print("\nOpen question")
-            print(f"  What did sources report about {subject} by {cutoff.isoformat()}?")
-            print(f"  Topics · {topic_list}")
+            print(f"  {question} {cutoff.isoformat()}?")
+            print(f"  {topic_line}")
 
     print("\nEvidence")
     for report in reports:
