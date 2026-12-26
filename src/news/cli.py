@@ -285,4 +285,4 @@ def main(argv: list[str] | None = None) -> None:
         else:
             inspect_captures(args.captures)
     except (OSError, ValueError, sqlite3.Error) as error:
-        commands.choices[args.command].error(str(error))
+        commands.choices[args.command].error(display_text(str(error)))

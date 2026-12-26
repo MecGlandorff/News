@@ -42,21 +42,23 @@ def read_header(path: Path) -> bytes:
         return b""
 
 
+def check_database_files(path: Path) -> None:
+    for location in database_files(path):
+        try:
+            info = location.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
+            raise ValueError(f"Cannot open a linked SQLite file ({location})")
+        if location != path and read_header(location).startswith(SQLITE_HEADER):
+            raise ValueError(f"SQLite sidecar {location} contains a database")
+
+
 def check_destination(path: Path) -> None:
-    files = database_files(path)
-    _, journal, wal, _ = files
+    _, journal, wal, _ = database_files(path)
     deadline = time.monotonic() + 1
     while True:
-        for location in files:
-            try:
-                info = location.lstat()
-            except FileNotFoundError:
-                continue
-            if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
-                raise ValueError(f"Cannot import through a linked SQLite file ({location})")
-            if location != path and read_header(location).startswith(SQLITE_HEADER):
-                raise ValueError(f"SQLite sidecar {location} contains a database")
-
+        check_database_files(path)
         header = read_header(path)
         if header.startswith(SQLITE_HEADER) and int.from_bytes(header[68:72]) == APPLICATION_ID:
             return

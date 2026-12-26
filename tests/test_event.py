@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -88,17 +90,24 @@ def test_a_different_minimum_is_not_a_correction_or_a_fall(tmp_path, capsys):
     ("passage_id", "missing", "passage_id"),
     ("corrects", "99", "previous"),
     ("topic", "", "topic"),
+    ("title", "Crash\x1b[2J", "title"),
+    ("story", "Lanton\u202etransport", "story"),
+    ("topic", "Police\x1b[2J", "topic"),
+    ("value", "15\u202e", "value"),
+    ("corrects", "12\x1b[2J", "corrects"),
     ("summary", "Everything is fine.", "summary"),
 ])
 def test_bad_links_and_untrusted_fields_stop_before_output(bridge, key, invalid, reason, capsys):
     path = Path(bridge[1])
     event = json.loads(path.read_text())
-    event["claims"][1][key] = invalid
+    record = event if key in event else event["claims"][1]
+    record[key] = invalid
     path.write_text(json.dumps(event))
     with pytest.raises(SystemExit) as exc:
         main(bridge)
     captured = capsys.readouterr()
     assert exc.value.code == 2 and reason in captured.err
+    assert "\x1b" not in captured.err and "\u202e" not in captured.err
     assert not captured.out
 
 
@@ -107,6 +116,54 @@ def test_event_never_initialises_a_missing_database(bridge, tmp_path):
     with pytest.raises(SystemExit):
         main([*bridge[:-1], str(missing)])
     assert not missing.exists()
+
+
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+def test_event_preserves_an_unrelated_database_beside_a_closed_wal_archive(bridge, suffix):
+    with closing(sqlite3.connect(bridge[-1])) as db:
+        assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+    sidecar = Path(bridge[-1] + suffix)
+    with closing(sqlite3.connect(sidecar)) as notes:
+        notes.execute("CREATE TABLE notes (body TEXT)")
+    original = sidecar.read_bytes()
+
+    with pytest.raises(SystemExit) as exc:
+        main(bridge)
+
+    assert exc.value.code == 2
+    assert sidecar.read_bytes() == original
+
+
+@pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
+@pytest.mark.parametrize("hard_link", [False, True])
+def test_event_refuses_linked_sqlite_files(bridge, tmp_path, suffix, hard_link):
+    link = Path(bridge[-1] + suffix)
+    target = tmp_path / "original"
+    if suffix:
+        target.touch()
+    else:
+        link.rename(target)
+    if hard_link:
+        link.hardlink_to(target)
+    else:
+        link.symlink_to(target)
+
+    with pytest.raises(SystemExit) as exc:
+        main(bridge)
+
+    assert exc.value.code == 2
+    assert link.samefile(target)
+
+
+def test_event_reads_committed_changes_still_in_the_wal(bridge, capsys):
+    url = "https://daily.example/new"
+    with closing(sqlite3.connect(bridge[-1])) as writer:
+        assert writer.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        writer.execute("UPDATE articles SET url = ? WHERE source = 'Daily'", (url,))
+        writer.commit()
+        main(bridge)
+    assert url in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("time", ["unknown", "tie", "reversed", "valid"])
@@ -157,6 +214,41 @@ def test_a_change_prompts_one_blind_question_for_the_event(bridge, capsys):
         assert answer not in question
 
 
+@pytest.mark.parametrize(("key", "label"), [
+    ("topic", "dAiLy estimate"),
+    ("story", "Transport (CITY)"),
+    ("title", "Crash with 12 injured"),
+    ("topic", "Injuries (15)"),
+])
+def test_labels_revealing_either_capture_withhold_only_the_question(bridge, capsys, key, label):
+    path = Path(bridge[1])
+    event = json.loads(path.read_text())
+    old, _, new, _ = event["claims"]
+    event["claims"] = [old, new]
+    record = new if key == "topic" else event
+    record[key] = label
+    path.write_text(json.dumps(event))
+
+    main(bridge)
+
+    out = capsys.readouterr().out
+    assert "Warning" in out and "question withheld" in out
+    assert "Open question" not in out and "What did sources report" not in out
+    assert label in out and "Current picture" in out
+    evidence = out.split("Evidence")[1]
+    assert "[1] Daily" in evidence and "https://city.example/live" in evidence
+
+
+def test_partial_words_and_dates_do_not_withhold_a_question(bridge, capsys):
+    path = Path(bridge[1])
+    event = json.loads(path.read_text())
+    event["story"] = "Electricity on Route 150"
+    path.write_text(json.dumps(event))
+    main(bridge)
+    question = capsys.readouterr().out.split("Open question")[1].split("Evidence")[0]
+    assert "Electricity on Route 150" in question and "2026-12-19" in question
+
+
 def test_a_late_explicit_correction_is_new_even_if_another_outlet_had_the_value():
     prior = [Claim("Injuries", "12"), Claim("Injuries", "15")]
     correction = Claim("Injuries", "15", corrects="12")
@@ -165,8 +257,11 @@ def test_a_late_explicit_correction_is_new_even_if_another_outlet_had_the_value(
 
 
 def test_a_report_cannot_correct_its_own_value():
-    with pytest.raises(ValueError):
-        compare_claims([Claim("Injuries", "12")], [Claim("Injuries", "12", corrects="12")])
+    valid = Claim("Injuries", "12")
+    invalid = Claim("Injuries", "12", corrects="12")
+    for previous, current in ((valid, invalid), (invalid, valid), (invalid, invalid)):
+        with pytest.raises(ValueError):
+            compare_claims([previous], [current])
 
 
 def test_the_research_cutoff_includes_the_last_retrieval_not_just_capture_start(tmp_path, capsys):
@@ -226,7 +321,40 @@ def test_only_the_outlet_making_the_correction_gets_credit(bridge, capsys):
     changes = out.split("Current picture")[0]
     assert "12 (Daily [1]) → 15 (Daily [2])" in changes
     assert "City" not in changes
+    assert "Unresolved" not in out
     assert "15 — Daily [2], City [3]" in out
+
+
+def test_disagreeing_corrections_keep_their_sources_and_one_question(tmp_path, capsys):
+    db = tmp_path / "stories.db"
+    old = article("https://daily.example/bridge", "12 injured.")
+    daily = dict(old, text="Correction from 12 to 15 injured.")
+    city = article("https://city.example/news", "Correction from 12 to 17 injured.")
+    city["source"] = "City"
+    capture(tmp_path, 18, [old])
+    capture(tmp_path, 19, [daily, city], feeds={"Daily": "ok", "City": "ok"})
+    main(["import", "--captures", str(tmp_path), "--db", str(db)])
+    capsys.readouterr()
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps({
+        "id": "bridge", "title": "East Bridge crash", "story": "Lanton transport",
+        "claims": [
+            {"topic": "Injuries", "value": value, "corrects": correction, "quote": item["text"],
+             "source_version": f"{d:08d}-example/articles/{i}", "passage_id": "text"}
+            for d, i, item, value, correction in [
+                (18, 0, old, "12", None), (19, 0, daily, "15", "12"), (19, 1, city, "17", "12"),
+            ]
+        ],
+    }))
+
+    main(["event", str(path), "--db", str(db)])
+
+    out = capsys.readouterr().out
+    changes = out.split("Current picture")[0]
+    assert "Correction · Injuries · 12 (Daily [1]) → 15 (Daily [2])" in changes
+    assert "Correction · Injuries · 12 (Daily [1]) → 17 (City [3])" in changes
+    assert "Unresolved · Injuries" in changes
+    assert out.count("Open question") == 1
 
 
 def test_a_qualification_changes_what_we_know_even_when_the_amount_is_the_same():

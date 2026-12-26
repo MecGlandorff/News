@@ -105,34 +105,46 @@ For each claim, provide a topic and a value. Include the speaker in the
 topic when attribution matters. Keep units, qualifiers and time references
 in the value. Use the same wording for equivalent reports across languages.
 Set `corrects` to the earlier value only when the quoted source explicitly
-corrects it. Otherwise use `null`.
+corrects it. Otherwise use `null`. A claim cannot correct its own value
+in either capture. Use printable characters in the event labels and
+values.
 
 Identify the capture and zero-based article index with
 `<capture-id>/articles/<index>`. Choose `title` or `text` and copy an exact
-quote. News2.0 checks the passage against the imported version and gets
-the outlet, URL and retrieval time from SQLite. The editor remains
-responsible for whether the passage actually supports the claim and
-belongs to the event.
+quote, including any line breaks. News2.0 checks the passage against the
+imported version and gets the outlet, URL and retrieval time from SQLite.
+The editor remains responsible for whether the passage actually supports
+the claim and belongs to the event.
 
 ### When a question opens
 
 The command compares two captures with known, ordered retrieval times.
-It groups identical topic and value pairs. It prints one question for
-the event when a value changes, a new topic appears or a source explicitly
-corrects an earlier claim for the first time in the comparison. Each
-figure keeps its source. A lower minimum alone cannot establish a
+It groups identical topic and value pairs and credits each correction
+to the outlets that reported it. When current reports give different
+values for one topic, the difference remains unresolved even if both
+outlets issued corrections. A lower minimum alone cannot establish a
 decrease. The current picture covers only the selected reports in the
 newer capture.
 
-The question uses the title, story, changed topics and latest retrieval
-time. Keep those labels neutral so they do not disclose the expected
-answer. A repeat adds no new question. Running the same comparison again
-reproduces the same output.
+A new topic, a different value or a newly reported correction prompts
+one question for the event. Repeats alone prompt none. The question
+uses the title, story, changed topics and latest retrieval time. Running
+the same comparison again reproduces the same output.
 
-The command reads SQLite offline. It does not launch researchers, store
-their answers or infer event membership. Before connecting a live
-researcher, check that a restart cannot repeat a search and that two
-researchers citing the same dispatch preserve its common origin.
+If a question label contains an outlet name or claim value from either
+capture, the command warns you and withholds the question. It still shows
+the comparison and evidence. The check matches whole words and phrases
+regardless of case and skips the timestamp. Review the labels yourself
+for paraphrases and other clues that could give away the answer.
+
+The command reads an existing SQLite archive offline, including committed
+changes in its write-ahead log. It refuses linked database or sidecar files
+and stops if a sidecar contains another SQLite database.
+
+The command does not launch researchers, store their answers or infer
+event membership. Before connecting a live researcher, check that a
+restart cannot repeat a search and that two researchers citing the same
+dispatch preserve its common origin.
 
 ## Editorial proposals and reviews
 

@@ -1,12 +1,14 @@
 """Compare curated claims with the original passages in two saved captures."""
 
 import json
+import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from unicodedata import normalize
 
 import jsonschema
 
@@ -31,6 +33,10 @@ def read_event(path: Path) -> dict:
         jsonschema.Draft202012Validator(EVENT_FILE).validate(event)
     except jsonschema.ValidationError as error:
         raise ValueError(f"{error.json_path} {error.message}") from error
+    for record in (event, *event["claims"]):
+        for key, value in record.items():
+            if key != "quote" and isinstance(value, str) and not value.isprintable():
+                raise ValueError(f"{key} must contain only printable characters")
     return event
 
 
@@ -76,7 +82,7 @@ def read_report(db: sqlite3.Connection, number: int, item: dict) -> Report:
         raise ValueError(f"Quote missing from {locator}")
     claim = Claim(item["topic"], item["value"], item["corrects"])
     return Report(
-        number, capture, claim, display_text(source), display_text(url), locator,
+        number, capture, claim, source, display_text(url), locator,
         display_text(quote),
         utc_time(captured), utc_time(observed),
     )
@@ -84,6 +90,10 @@ def read_report(db: sqlite3.Connection, number: int, item: dict) -> Report:
 
 def compare_claims(previous: list[Claim], current: list[Claim]) -> list[Claim]:
     """Group matching claims across outlets and keep the explicit correction."""
+    for claim in (*previous, *current):
+        if claim.value == claim.corrects:
+            raise ValueError(f"A correction cannot repeat its own value for {claim.topic}")
+
     known = {(c.topic, c.value) for c in previous}
     corrected = {(c.topic, c.value) for c in current if c.corrects}
     reported = known | corrected
@@ -92,7 +102,7 @@ def compare_claims(previous: list[Claim], current: list[Claim]) -> list[Claim]:
         if claim in previous:
             continue
         if claim.corrects:
-            if claim.value == claim.corrects or (claim.topic, claim.corrects) not in known:
+            if (claim.topic, claim.corrects) not in known:
                 raise ValueError(f"Correction must cite a different previous value for {claim.topic}")
         elif (claim.topic, claim.value) in reported:
             continue
@@ -101,7 +111,9 @@ def compare_claims(previous: list[Claim], current: list[Claim]) -> list[Claim]:
 
 
 def read_reports(database: Path, claims: list[dict]) -> list[Report]:
-    uri = f"{database.resolve().as_uri()}?mode=ro"
+    database = database.parent.resolve(strict=True) / database.name
+    store.check_database_files(database)
+    uri = f"{database.as_uri()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         if store.check_ownership(db) != store.APPLICATION_ID:
             raise ValueError("Expected a News2.0 database")
@@ -124,7 +136,7 @@ def snapshots(reports: list[Report]) -> tuple[list[Report], list[Report]]:
 
 def references(reports: list[Report], topic: str, value: str, *, correction=None) -> str:
     return ", ".join(
-        f"{r.source} [{r.number}]" for r in reports
+        f"{display_text(r.source)} [{r.number}]" for r in reports
         if r.claim.topic == topic and r.claim.value == value
         and (correction is None or r.claim.corrects == correction)
     )
@@ -139,11 +151,22 @@ def show_change(claim: Claim, previous: list[Report], current: list[Report]) -> 
         return
 
     prior_values = dict.fromkeys(r.claim.value for r in previous if r.claim.topic == topic)
-    other_value = any(r.claim.topic == topic and r.claim.value != claim.value for r in current)
-    label = "Unresolved" if prior_values or other_value else "New report"
+    label = "Unresolved" if prior_values else "New report"
     print(f"  {label} · {topic} · {claim.value} ({cited})")
     for value in prior_values:
         print(f"    Previously reported · {value} ({references(previous, topic, value)})")
+
+
+def reveals_answer(labels: list[str], reports: list[Report]) -> bool:
+    text = normalize("NFKC", "\n".join(labels)).casefold()
+    known = {
+        term for r in reports for term in (r.source, r.claim.value, r.claim.corrects) if term
+    }
+    for term in known:
+        phrase = normalize("NFKC", " ".join(term.split())).casefold()
+        if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text):
+            return True
+    return False
 
 
 def show_event(path: Path, database: Path) -> None:
@@ -161,18 +184,26 @@ def show_event(path: Path, database: Path) -> None:
     for claim in changes:
         show_change(claim, previous, current)
 
+    current_claims = dict.fromkeys((r.claim.topic, r.claim.value) for r in current)
+    for topic, count in Counter(topic for topic, _ in current_claims).items():
+        if count > 1:
+            print(f"  Unresolved · {topic} · current reports disagree")
+
     print(f"\nCurrent picture at {cutoff.isoformat()}")
-    for topic, value in dict.fromkeys((r.claim.topic, r.claim.value) for r in current):
+    for topic, value in current_claims:
         print(f"  {topic} · {value} — {references(current, topic, value)}")
 
     if changes:
-        topics = ", ".join(dict.fromkeys(c.topic for c in changes))
-        print("\nOpen question")
-        print(f"  What did sources report about {event['title']} ({event['story']}) "
-              f"by {cutoff.isoformat()}?")
-        print(f"  Topics · {topics}")
+        topics = list(dict.fromkeys(c.topic for c in changes))
+        if reveals_answer([event["title"], event["story"], *topics], reports):
+            print("\nWarning · Research question withheld. A label names an outlet or gives a value.")
+        else:
+            print("\nOpen question")
+            print(f"  What did sources report about {event['title']} ({event['story']}) "
+                  f"by {cutoff.isoformat()}?")
+            print(f"  Topics · {', '.join(topics)}")
 
     print("\nEvidence")
     for report in reports:
-        print(f"  [{report.number}] {report.source} · {report.locator} · {report.url}")
+        print(f"  [{report.number}] {display_text(report.source)} · {report.locator} · {report.url}")
         print(f"      Observed {report.observed.isoformat()} · “{report.quote}”")
