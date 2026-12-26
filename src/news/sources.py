@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
+from unicodedata import category
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,12 @@ class Observation:
     source_version: str
     observed_at: datetime
     passages: tuple[Passage, ...]
+
+
+def display_text(text: str) -> str:
+    if all(char.isprintable() or category(char) == "Zs" for char in text):
+        return text
+    return repr(text)
 
 
 def utc_time(value: str) -> datetime:

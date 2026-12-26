@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "00000018-example",
+  "day": "2026-12-18",
+  "captured_at": "2026-12-18T08:00:00+00:00",
+  "coverage": {
+    "feeds": [
+      {
+        "name": "Daily",
+        "status": "ok",
+        "retrieved_at": "2026-12-18T08:00:00+00:00",
+        "url": "https://example.org/feed/0"
+      }
+    ],
+    "planned_feeds": 1,
+    "invalid": 0
+  },
+  "articles": [
+    {
+      "id": "https://wire.example/east",
+      "url": "https://wire.example/east",
+      "source": "Daily",
+      "title": "Bus crashes at East Bridge in Lanton",
+      "text": "Police report 12 injured at East Bridge.",
+      "published_at": "2026-12-18T07:30:00+00:00"
+    }
+  ]
+}

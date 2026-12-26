@@ -3,6 +3,7 @@ import sqlite3
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import closing
 from multiprocessing import get_context
+from pathlib import Path
 from threading import Barrier, Event
 
 import pytest
@@ -411,24 +412,34 @@ def try_write(path):
         return sqlite3.SQLITE_OK
 
 
-def test_second_import_preserves_the_write_lock_against_other_processes(tmp_path):
+@pytest.mark.parametrize("command", ["import", "event"])
+def test_concurrent_commands_preserve_the_write_lock_against_other_processes(tmp_path, command):
     path = tmp_path / "stories.db"
-    capture(tmp_path, 20, [])
+    if command == "event":
+        example = Path(__file__).resolve().parents[1] / "examples" / "bridge"
+        main(["import", "--captures", str(example / "captures"), "--db", str(path)])
+        args = ["event", str(example / "event.json"), "--db", str(path)]
+    else:
+        capture(tmp_path, 20, [])
+        args = ["import", "--captures", str(tmp_path), "--db", str(path)]
     started = Event()
 
-    def second_import():
+    def run_command():
         started.set()
-        main(["import", "--captures", str(tmp_path), "--db", str(path)])
+        main(args)
 
     with (
         ThreadPoolExecutor(max_workers=1) as thread,
         ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as process,
     ):
         with store.open_database(path) as db:
+            if command == "event":
+                assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
             db.execute("BEGIN IMMEDIATE")
-            pending = thread.submit(second_import)
+            pending = thread.submit(run_command)
             assert started.wait(timeout=5)
             assert process.submit(try_write, path).result() == sqlite3.SQLITE_BUSY
+            assert not pending.done()
         pending.result()
         assert process.submit(try_write, path).result() == sqlite3.SQLITE_OK
 

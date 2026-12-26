@@ -18,7 +18,7 @@ from news.sources import utc_time
 APPLICATION_ID = 0x4E455732  # NEW2
 SQLITE_HEADER = b"SQLite format 3\0"
 UNOWNED_DATABASE = "Choose an empty database or an existing News2.0 database"
-_import_lock = Lock()
+database_lock = Lock()
 
 
 def check_ownership(db: sqlite3.Connection) -> int:
@@ -42,21 +42,23 @@ def read_header(path: Path) -> bytes:
         return b""
 
 
+def check_database_files(path: Path) -> None:
+    for location in database_files(path):
+        try:
+            info = location.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
+            raise ValueError(f"Cannot open a linked SQLite file ({location})")
+        if location != path and read_header(location).startswith(SQLITE_HEADER):
+            raise ValueError(f"SQLite sidecar {location} contains a database")
+
+
 def check_destination(path: Path) -> None:
-    files = database_files(path)
-    _, journal, wal, _ = files
+    _, journal, wal, _ = database_files(path)
     deadline = time.monotonic() + 1
     while True:
-        for location in files:
-            try:
-                info = location.lstat()
-            except FileNotFoundError:
-                continue
-            if stat.S_ISLNK(info.st_mode) or info.st_nlink > 1:
-                raise ValueError(f"Cannot import through a linked SQLite file ({location})")
-            if location != path and read_header(location).startswith(SQLITE_HEADER):
-                raise ValueError(f"SQLite sidecar {location} contains a database")
-
+        check_database_files(path)
         header = read_header(path)
         if header.startswith(SQLITE_HEADER) and int.from_bytes(header[68:72]) == APPLICATION_ID:
             return
@@ -74,7 +76,7 @@ def check_destination(path: Path) -> None:
 
 @contextmanager
 def open_database(path: Path) -> Iterator[sqlite3.Connection]:
-    with _import_lock:
+    with database_lock:
         check_destination(path)
         with closing(sqlite3.connect(path)) as db:
             initialize(db)
