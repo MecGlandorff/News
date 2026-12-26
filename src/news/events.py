@@ -110,14 +110,19 @@ def compare_claims(previous: list[Claim], current: list[Claim]) -> list[Claim]:
     return changes
 
 
-def read_reports(database: Path, claims: list[dict]) -> list[Report]:
-    database = database.parent.resolve(strict=True) / database.name
-    store.check_database_files(database)
-    uri = f"{database.as_uri()}?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        if store.check_ownership(db) != store.APPLICATION_ID:
-            raise ValueError("Expected a News2.0 database")
-        return [read_report(db, n, item) for n, item in enumerate(claims, 1)]
+def read_event_with_reports(path: Path, database: Path) -> tuple[dict, list[Report]]:
+    with store.database_lock:
+        database = database.parent.resolve(strict=True) / database.name
+        if any(file.exists() and path.samefile(file) for file in store.database_files(database)):
+            raise ValueError("Choose an event file separate from the database and its sidecars")
+        event = read_event(path)
+        store.check_database_files(database)
+        uri = f"{database.as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            if store.check_ownership(db) != store.APPLICATION_ID:
+                raise ValueError("Expected a News2.0 database")
+            reports = [read_report(db, n, item) for n, item in enumerate(event["claims"], 1)]
+    return event, reports
 
 
 def snapshots(reports: list[Report]) -> tuple[list[Report], list[Report]]:
@@ -170,8 +175,7 @@ def reveals_answer(labels: list[str], reports: list[Report]) -> bool:
 
 
 def show_event(path: Path, database: Path) -> None:
-    event = read_event(path)
-    reports = read_reports(database, event["claims"])
+    event, reports = read_event_with_reports(path, database)
     previous, current = snapshots(reports)
     changes = compare_claims([r.claim for r in previous], [r.claim for r in current])
     baseline = max(r.observed for r in previous)
@@ -184,24 +188,35 @@ def show_event(path: Path, database: Path) -> None:
     for claim in changes:
         show_change(claim, previous, current)
 
+    previous_claims = {(r.claim.topic, r.claim.value) for r in previous}
     current_claims = dict.fromkeys((r.claim.topic, r.claim.value) for r in current)
+    topics_with_new_values = {topic for topic, _ in current_claims.keys() - previous_claims}
+    continuing = []
     for topic, count in Counter(topic for topic, _ in current_claims).items():
         if count > 1:
-            print(f"  Unresolved · {topic} · current reports disagree")
+            note = f"  Unresolved · {topic} · different values reported"
+            if topic in topics_with_new_values:
+                print(note)
+            else:
+                continuing.append(note)
 
     print(f"\nCurrent picture at {cutoff.isoformat()}")
+    for note in continuing:
+        print(note)
     for topic, value in current_claims:
         print(f"  {topic} · {value} — {references(current, topic, value)}")
 
     if changes:
         topics = list(dict.fromkeys(c.topic for c in changes))
-        if reveals_answer([event["title"], event["story"], *topics], reports):
+        subject = f"{event['title']} ({event['story']})"
+        topic_list = ", ".join(topics)
+        labels = [event["title"], event["story"], *topics, subject, topic_list]
+        if reveals_answer(labels, reports):
             print("\nWarning · Research question withheld. A label names an outlet or gives a value.")
         else:
             print("\nOpen question")
-            print(f"  What did sources report about {event['title']} ({event['story']}) "
-                  f"by {cutoff.isoformat()}?")
-            print(f"  Topics · {', '.join(topics)}")
+            print(f"  What did sources report about {subject} by {cutoff.isoformat()}?")
+            print(f"  Topics · {topic_list}")
 
     print("\nEvidence")
     for report in reports:

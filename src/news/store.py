@@ -18,7 +18,7 @@ from news.sources import utc_time
 APPLICATION_ID = 0x4E455732  # NEW2
 SQLITE_HEADER = b"SQLite format 3\0"
 UNOWNED_DATABASE = "Choose an empty database or an existing News2.0 database"
-_import_lock = Lock()
+database_lock = Lock()
 
 
 def check_ownership(db: sqlite3.Connection) -> int:
@@ -76,7 +76,7 @@ def check_destination(path: Path) -> None:
 
 @contextmanager
 def open_database(path: Path) -> Iterator[sqlite3.Connection]:
-    with _import_lock:
+    with database_lock:
         check_destination(path)
         with closing(sqlite3.connect(path)) as db:
             initialize(db)

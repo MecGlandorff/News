@@ -81,6 +81,36 @@ def test_a_different_minimum_is_not_a_correction_or_a_fall(tmp_path, capsys):
     assert "→" not in changes
 
 
+def test_repeated_lower_bounds_stay_in_the_current_picture(tmp_path, capsys):
+    db = tmp_path / "stories.db"
+    daily = article("https://daily.example/park", "At least 27 evacuated.")
+    city = dict(article("https://city.example/news", "At least 19 evacuated."), source="City")
+    for day in (18, 19):
+        capture(tmp_path, day, [daily, city], feeds={"Daily": "ok", "City": "ok"})
+    main(["import", "--captures", str(tmp_path), "--db", str(db)])
+    capsys.readouterr()
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps({
+        "id": "park-fire", "story": "Lanton", "title": "Forest Park fire",
+        "claims": [
+            {"topic": "Evacuated", "value": value, "corrects": None, "quote": item["text"],
+             "source_version": f"{day:08d}-example/articles/{i}", "passage_id": "text"}
+            for day in (18, 19)
+            for i, item, value in [(0, daily, "at least 27"), (1, city, "at least 19")]
+        ],
+    }))
+
+    main(["event", str(path), "--db", str(db)])
+
+    out = capsys.readouterr().out
+    changes, rest = out.split("Current picture")
+    current = rest.split("Evidence")[0]
+    assert "No new claims" in changes and "Unresolved" not in changes
+    assert "Unresolved · Evacuated · different values reported" in current
+    assert "at least 27 — Daily [3]" in current and "at least 19 — City [4]" in current
+    assert "disagree" not in out and "Open question" not in out
+
+
 @pytest.mark.parametrize(("key", "invalid", "reason"), [
     ("quote", "Police deny the earlier report.", "Quote missing"),
     ("quote", "  ", "quote"),
@@ -132,6 +162,31 @@ def test_event_preserves_an_unrelated_database_beside_a_closed_wal_archive(bridg
 
     assert exc.value.code == 2
     assert sidecar.read_bytes() == original
+
+
+@pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hard link"])
+def test_event_input_cannot_alias_the_database_or_a_sidecar(bridge, tmp_path, capsys, suffix, alias):
+    with closing(sqlite3.connect(bridge[-1])) as db:
+        assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+    target = Path(bridge[-1] + suffix)
+    if suffix:
+        target.write_bytes(Path(bridge[1]).read_bytes())
+    original = target.read_bytes()
+    path = tmp_path / "alias.json"
+    if alias == "symlink":
+        path.symlink_to(target)
+    elif alias == "hard link":
+        path.hardlink_to(target)
+    else:
+        path = target
+
+    with pytest.raises(SystemExit) as exc:
+        main(["event", str(path), "--db", bridge[-1]])
+
+    assert exc.value.code == 2
+    assert "event file separate" in capsys.readouterr().err
+    assert target.read_bytes() == original
 
 
 @pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
@@ -237,6 +292,24 @@ def test_labels_revealing_either_capture_withhold_only_the_question(bridge, caps
     assert label in out and "Current picture" in out
     evidence = out.split("Evidence")[1]
     assert "[1] Daily" in evidence and "https://city.example/live" in evidence
+
+
+@pytest.mark.parametrize("location", ["East Bridge (Lanton)", "East Bridge, Lanton"])
+def test_joined_question_labels_cannot_reveal_an_answer(bridge, capsys, location):
+    path = Path(bridge[1])
+    event = json.loads(path.read_text())
+    old, _, new, order = event["claims"]
+    old.update(topic="Location", value=location, passage_id="title", quote="East Bridge in Lanton")
+    new["topic"] = "East Bridge"
+    order["topic"] = "Lanton"
+    event.update(title="East Bridge", story="Lanton", claims=[old, new, order])
+    path.write_text(json.dumps(event))
+
+    main(bridge)
+
+    out = capsys.readouterr().out
+    assert "question withheld" in out and "Open question" not in out
+    assert "Current picture" in out and "East Bridge in Lanton" in out.split("Evidence")[1]
 
 
 def test_partial_words_and_dates_do_not_withhold_a_question(bridge, capsys):
@@ -353,7 +426,7 @@ def test_disagreeing_corrections_keep_their_sources_and_one_question(tmp_path, c
     changes = out.split("Current picture")[0]
     assert "Correction · Injuries · 12 (Daily [1]) → 15 (Daily [2])" in changes
     assert "Correction · Injuries · 12 (Daily [1]) → 17 (City [3])" in changes
-    assert "Unresolved · Injuries" in changes
+    assert "Unresolved · Injuries · different values reported" in changes
     assert out.count("Open question") == 1
 
 

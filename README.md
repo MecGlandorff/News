@@ -122,9 +122,10 @@ The command compares two captures with known, ordered retrieval times.
 It groups identical topic and value pairs and credits each correction
 to the outlets that reported it. When current reports give different
 values for one topic, the difference remains unresolved even if both
-outlets issued corrections. A lower minimum alone cannot establish a
-decrease. The current picture covers only the selected reports in the
-newer capture.
+outlets issued corrections. The figures can be compatible. For example,
+“at least 19” and “at least 27” can both be true. A lower minimum alone
+cannot establish a decrease. Repeated differences appear in the current
+picture, which covers only the selected reports in the newer capture.
 
 A new topic, a different value or a newly reported correction prompts
 one question for the event. Repeats alone prompt none. The question
@@ -133,13 +134,16 @@ the same comparison again reproduces the same output.
 
 If a question label contains an outlet name or claim value from either
 capture, the command warns you and withholds the question. It still shows
-the comparison and evidence. The check matches whole words and phrases
-regardless of case and skips the timestamp. Review the labels yourself
-for paraphrases and other clues that could give away the answer.
+the comparison and evidence. The check covers individual labels, the
+title with the story in parentheses and the comma-separated topic list.
+It matches whole words and phrases regardless of case and skips the
+timestamp. Review the labels yourself for paraphrases and other clues
+that could give away the answer.
 
 The command reads an existing SQLite archive offline, including committed
-changes in its write-ahead log. It refuses linked database or sidecar files
-and stops if a sidecar contains another SQLite database.
+changes in its write-ahead log. Keep the event file separate from the
+database and its sidecars. The command refuses linked database or sidecar
+files and stops if a sidecar contains another SQLite database.
 
 The command does not launch researchers, store their answers or infer
 event membership. Before connecting a live researcher, check that a
