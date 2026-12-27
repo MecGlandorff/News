@@ -4,7 +4,6 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -64,27 +63,15 @@ def read_report(db: sqlite3.Connection, number: int, item: dict) -> Report:
     version = item["source_version"]
     locator = display_text(version + "/" + item["passage_id"])
     capture, _, index = version.rpartition("/articles/")
-    row = db.execute("""
-        SELECT c.captured_at, o.observed_at, a.source, a.url, v.title, v.body
-        FROM observations o JOIN captures c ON c.id = o.capture_id
-        JOIN article_versions v ON v.id = o.version_id
-        JOIN articles a ON a.id = v.article_id
-        WHERE o.capture_id = ? AND o.article_index = ?
-    """, (capture, index)).fetchone()
-    if not row:
-        raise ValueError(f"Unknown observation {locator}")
-    captured, observed, source, url, title, body = row
-    if observed is None:
-        raise ValueError(f"Unknown retrieval time for {locator}")
-    passage = item["passage_id"]
+    row = store.read_observation(db, capture, index, locator)
     quote = item["quote"]
-    if quote not in {"title": title, "text": body}[passage]:
+    if quote not in row[item["passage_id"]]:
         raise ValueError(f"Quote missing from {locator}")
     claim = Claim(item["topic"], item["value"], item["corrects"])
     return Report(
-        number, capture, claim, source, display_text(url), locator,
+        number, capture, claim, row["source"], display_text(row["url"]), locator,
         display_text(quote),
-        utc_time(captured), utc_time(observed),
+        utc_time(row["captured_at"]), utc_time(row["observed_at"]),
     )
 
 
@@ -116,11 +103,7 @@ def read_event_with_reports(path: Path, database: Path) -> tuple[dict, list[Repo
         if any(file.exists() and path.samefile(file) for file in store.database_files(database)):
             raise ValueError("Choose an event file separate from the database and its sidecars")
         event = read_event(path)
-        store.check_database_files(database)
-        uri = f"{database.as_uri()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            if store.check_ownership(db) != store.APPLICATION_ID:
-                raise ValueError("Expected a News2.0 database")
+        with store.read_database(database) as db:
             reports = [read_report(db, n, item) for n, item in enumerate(event["claims"], 1)]
     return event, reports
 

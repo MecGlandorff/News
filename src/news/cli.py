@@ -13,6 +13,7 @@ from pathlib import Path
 from news import store
 from news.events import show_event
 from news.sources import Observation, Passage, changed_passages, display_text, utc_time
+from news.trace import show_trace
 
 
 CAPTURE_PATTERN = "[0-9]" * 8 + "-?*"
@@ -266,6 +267,9 @@ def main(argv: list[str] | None = None) -> None:
     ingest = commands.add_parser("import", help="Store saved captures in SQLite")
     event = commands.add_parser("event", help="Compare claims about one event across two captures")
     event.add_argument("file", type=Path, help="Event file with claims and quoted evidence")
+    trace = commands.add_parser("trace", help="Compare one saved article with its earlier wording")
+    trace.add_argument("locator", help="Source version or evidence reference from news event")
+    trace.add_argument("--db", type=Path, required=True, help="SQLite database containing the reference")
     for command in (inspect, ingest):
         command.add_argument(
             "--captures", type=Path, default=Path(".news/dogfood/captures"),
@@ -280,6 +284,8 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if args.command == "event":
             show_event(args.file, args.db)
+        elif args.command == "trace":
+            show_trace(args.db, args.locator)
         elif args.command == "import":
             import_captures(args.captures, args.db)
         else:
