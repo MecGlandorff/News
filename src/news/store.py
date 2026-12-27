@@ -86,6 +86,25 @@ def read_database(path: Path) -> Iterator[sqlite3.Connection]:
         yield db
 
 
+def read_observation(
+    db: sqlite3.Connection, capture: str, index: str, locator: str,
+) -> sqlite3.Row:
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    row = cursor.execute("""
+        SELECT v.article_id, a.source, a.url, c.captured_at, o.observed_at, v.title, v.body AS text
+        FROM observations o JOIN captures c ON c.id = o.capture_id
+        JOIN article_versions v ON v.id = o.version_id
+        JOIN articles a ON a.id = v.article_id
+        WHERE o.capture_id = ? AND o.article_index = ?
+    """, (capture, index)).fetchone()
+    if row is None:
+        raise ValueError(f"Unknown observation {locator}")
+    if row["observed_at"] is None:
+        raise ValueError(f"Unknown retrieval time for {locator}")
+    return row
+
+
 @contextmanager
 def open_database(path: Path) -> Iterator[sqlite3.Connection]:
     with database_lock:

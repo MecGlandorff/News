@@ -21,19 +21,10 @@ def read_history(
     match = re.fullmatch(r"(.+)/articles/(0|[1-9][0-9]{0,18})(?:/title|/text)?", locator)
     if not match or int(match[2]) > 2**63 - 1:
         raise ValueError("Expected <capture-id>/articles/<index> with optional /title or /text")
-    entry = db.execute("""
-        SELECT a.id, a.source, a.url, c.captured_at, o.observed_at
-        FROM observations o JOIN captures c ON c.id=o.capture_id
-        JOIN article_versions v ON v.id=o.version_id JOIN articles a ON a.id=v.article_id
-        WHERE o.capture_id=? AND o.article_index=?
-    """, (match[1], int(match[2]))).fetchone()
-    if not entry:
-        raise ValueError(f"Unknown observation {locator}")
-    article, source, url, captured_at, observed_at = entry
-    if observed_at is None:
-        raise ValueError(f"Unknown retrieval time for {locator}")
-    cutoff = utc_time(captured_at)
-    time = utc_time(observed_at)
+    entry = store.read_observation(db, match[1], match[2], locator)
+    article = entry["article_id"]
+    cutoff = utc_time(entry["captured_at"])
+    time = utc_time(entry["observed_at"])
     rows = db.execute("""
         SELECT o.capture_id, o.article_index, c.captured_at, o.observed_at, v.title, v.body
         FROM observations o JOIN captures c ON c.id=o.capture_id
@@ -57,7 +48,7 @@ def read_history(
             (Passage("title", "title", title), Passage("text", "body", body)),
         )
     current = known[f"{match[1]}/articles/{match[2]}"]
-    return source, url, current, list(known.values()), unordered
+    return entry["source"], entry["url"], current, list(known.values()), unordered
 
 
 def show_source(label: str, item: Observation) -> None:
@@ -111,10 +102,10 @@ def show_trace(database: Path, locator: str) -> None:
         new_fields = [p.passage_id for p in changed if not any(p in row.passages for row in earlier)]
         print("New text in this history · " + (", ".join(new_fields) or "none"))
     for passage in current.passages:
-        notice = _NOTICE.search(passage.text)
-        if notice:
-            wording = passage.text[notice.start():]
-            excerpt = wording[:400] + ("…" if len(wording) > 400 else "")
+        for notice in _NOTICE.finditer(passage.text):
+            start = notice.start()
+            end = start + 400
+            excerpt = passage.text[start:end] + ("…" if end < len(passage.text) else "")
             print(f"Possible editorial notice · {passage.passage_id} · {display_text(excerpt)}")
     for label, rows in origins.items():
         print(label + " · " + ", ".join(display_text(row.source_version) for row in rows))

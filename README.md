@@ -158,7 +158,8 @@ dispatch preserve its common origin.
 ## Tracing one observation
 
 Copy a reference from `news event` to compare the saved article with
-earlier wording. After importing the bridge example, run
+earlier wording. `news trace` requires `--db` to identify the archive
+you used for the event. After importing the bridge example, run
 
 ```sh
 uv run --locked news trace 00000019-example/articles/0/text --db .news/bridge.db
@@ -182,7 +183,7 @@ known retrieval time.
 “New text” means the wording has not appeared before in this article's
 ordered history. Even a spelling edit can qualify. A few English and
 Dutch phrases flag possible editorial notices for review. The command
-quotes up to 400 characters from the start of the notice and keeps the
+quotes up to 400 characters from the start of each notice and keeps the
 full saved passage below. A notice can already be present in the first
 copy. Check the saved wording before drawing conclusions about a claim.
 

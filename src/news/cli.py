@@ -269,12 +269,13 @@ def main(argv: list[str] | None = None) -> None:
     event.add_argument("file", type=Path, help="Event file with claims and quoted evidence")
     trace = commands.add_parser("trace", help="Compare one saved article with its earlier wording")
     trace.add_argument("locator", help="Source version or evidence reference from news event")
+    trace.add_argument("--db", type=Path, required=True, help="SQLite database containing the reference")
     for command in (inspect, ingest):
         command.add_argument(
             "--captures", type=Path, default=Path(".news/dogfood/captures"),
             help="Directory containing numbered collector captures (default: %(default)s)",
         )
-    for command in (ingest, event, trace):
+    for command in (ingest, event):
         command.add_argument(
             "--db", type=Path, default=Path(".news/stories.db"),
             help="SQLite database for source observations (default: %(default)s)",

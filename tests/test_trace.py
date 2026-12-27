@@ -11,13 +11,13 @@ from capture_examples import article, capture
 
 
 URL = "https://daily.example/bridge"
+BRIDGE = Path(__file__).resolve().parents[1] / "examples" / "bridge"
 
 
 def test_trace_opens_the_exact_evidence_reference_printed_by_event(tmp_path, capsys):
     db = tmp_path / "stories.db"
-    example = Path(__file__).resolve().parents[1] / "examples" / "bridge"
-    main(["import", "--captures", str(example / "captures"), "--db", str(db)])
-    main(["event", str(example / "event.json"), "--db", str(db)])
+    main(["import", "--captures", str(BRIDGE / "captures"), "--db", str(db)])
+    main(["event", str(BRIDGE / "event.json"), "--db", str(db)])
     reference = "00000019-example/articles/0/text"
     assert reference in capsys.readouterr().out
     before = db.read_bytes()
@@ -33,6 +33,21 @@ def test_trace_opens_the_exact_evidence_reference_printed_by_event(tmp_path, cap
     assert "Police report 12 injured at East Bridge." in output
     assert "West Bridge" not in output
     assert db.read_bytes() == before
+
+
+def test_only_trace_requires_an_explicit_database(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    main(["import", "--captures", str(BRIDGE / "captures")])
+    main(["event", str(BRIDGE / "event.json")])
+    reference = "00000019-example/articles/0/text"
+    assert reference in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as exc:
+        main(["trace", reference])
+
+    failed = capsys.readouterr()
+    assert exc.value.code == 2 and not failed.out
+    assert "required: --db" in failed.err
 
 
 def imported(root, capsys):
@@ -106,7 +121,8 @@ def test_a_gap_in_the_order_cannot_establish_new_wording(tmp_path, capsys):
     with pytest.raises(SystemExit) as error:
         main(["trace", "00000017-example/articles/0", "--db", str(db)])
     failed = capsys.readouterr()
-    assert error.value.code == 2 and not failed.out and "Unknown retrieval time" in failed.err
+    assert error.value.code == 2 and not failed.out
+    assert "Unknown retrieval time for 00000017-example/articles/0" in failed.err
 
 
 @pytest.mark.parametrize(("title", "body", "field"), [
@@ -214,11 +230,21 @@ def test_a_buried_notice_is_quoted_with_its_own_wording_before_the_full_source(t
     assert body in source
 
 
-def test_a_long_notice_preview_leaves_the_complete_passage_available(tmp_path, capsys):
-    body = "Correction. An earlier version " + "gave a wrong figure. " * 25 + "End of notice."
-    capture(tmp_path, 18, [article(URL, body)])
-    output = trace(imported(tmp_path, capsys), "00000018-example/articles/0", capsys)
+@pytest.mark.parametrize("field", ["title", "text"])
+def test_each_notice_gets_its_own_bounded_preview_above_the_full_passage(tmp_path, capsys, field):
+    first = "Correction. An earlier version " + "gave a wrong figure. " * 25 + "End of notice. "
+    second = "Correctie: in een eerdere versie stond maandag in plaats van dinsdag."
+    item = article(URL, "Road closed.")
+    item[field] = first
+    capture(tmp_path, 18, [item])
+    item[field] += second
+    capture(tmp_path, 19, [item])
+    output = trace(imported(tmp_path, capsys), "00000019-example/articles/0", capsys)
 
     summary, source = output.split("Current source")
-    assert "Correction. An earlier version" in summary and "…" in summary
-    assert "End of notice." not in summary and body in source
+    previews = [line for line in summary.splitlines() if line.startswith("Possible editorial notice")]
+    assert previews == [
+        f"Possible editorial notice · {field} · {first[:400]}…",
+        f"Possible editorial notice · {field} · {second}",
+    ]
+    assert first + second in source
